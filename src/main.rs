@@ -287,6 +287,24 @@ enum WalletCmd {
         #[arg(long)]
         remote: String,
     },
+    /// Show a transaction's status and confirmation count.
+    TxStatus {
+        #[arg(long)]
+        txid: String,
+        /// Confirmation threshold to check against.
+        #[arg(long, default_value_t = node::DEFAULT_CONFIRMATIONS)]
+        confirmations: u64,
+    },
+    /// Wait until a transaction has at least N confirmations (exit code 0),
+    /// or give up after --timeout seconds (exit code 1).
+    Wait {
+        #[arg(long)]
+        txid: String,
+        #[arg(long, default_value_t = node::DEFAULT_CONFIRMATIONS)]
+        confirmations: u64,
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+    },
     /// Start a validator's exit (signed by its cold withdrawal key).
     Exit {
         /// Withdrawal key file of the validator.
@@ -509,6 +527,35 @@ fn wallet_cmd(rpc: &str, cmd: WalletCmd) -> Result<(), String> {
                     Err(e) if e.contains("already received") => {}
                     Err(e) => println!("skipped: {e}"),
                 }
+            }
+        }
+        WalletCmd::TxStatus { txid, confirmations } => {
+            let v = c.get(&format!("/tx/{txid}?confirmations={confirmations}"))?;
+            println!("{}", serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?);
+        }
+        WalletCmd::Wait { txid, confirmations, timeout } => {
+            let start = std::time::Instant::now();
+            let mut last = u64::MAX;
+            loop {
+                let v = c.get(&format!("/tx/{txid}?confirmations={confirmations}"))?;
+                let n = v["confirmations"].as_u64().unwrap_or(0);
+                if n != last {
+                    let fin = if v["final"].as_bool() == Some(true) { ", final" } else { "" };
+                    println!("{}: {n}/{confirmations} confirmations{fin}", v["status"].as_str().unwrap_or("?"));
+                    last = n;
+                }
+                if v["meets_threshold"].as_bool() == Some(true) {
+                    println!("reached {confirmations} confirmations");
+                    break;
+                }
+                if start.elapsed().as_secs() >= timeout {
+                    return Err(format!(
+                        "timed out at {n}/{confirmations} confirmations. Blocks are only produced when that chain \
+                         has transactions, so on a quiet chain the count grows slowly. The transaction is {}.",
+                        if v["final"].as_bool() == Some(true) { "already final (certified)" } else { "not yet final" }
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
         WalletCmd::Exit { withdrawal_key, node } => {

@@ -28,6 +28,8 @@ pub const MAX_BLOCK_TXS: usize = 1_000;
 pub const MAX_MEMPOOL: usize = 10_000;
 pub const MAX_ORPHANS: usize = 256;
 pub const SYNC_BATCH: u64 = 32;
+/// Confirmation threshold wallets and RPC report against unless asked otherwise.
+pub const DEFAULT_CONFIRMATIONS: u64 = 20;
 /// Stop dialing newly discovered peers beyond this many connections.
 pub const MAX_PEERS: usize = 32;
 /// Per-peer message budget (messages/s, burst) and byte budget (bytes/s, burst).
@@ -611,6 +613,8 @@ pub struct Engine {
     records: u64,
     last_snapshot: u64,
     accepted: BTreeMap<(ChainId, u64), (Block, Option<FinalityCert>)>,
+    /// Where each accepted transaction is: (chain, block height, position).
+    tx_index: std::collections::HashMap<Hash, (ChainId, u64, u32)>,
     mempool: Vec<Tx>,
     cands: BTreeMap<ChainId, Vec<Block>>,
     orphans: Vec<Block>,
@@ -645,6 +649,7 @@ impl Engine {
             records: 0,
             last_snapshot: 0,
             accepted: BTreeMap::new(),
+            tx_index: std::collections::HashMap::new(),
             mempool: Vec::new(),
             cands: BTreeMap::new(),
             orphans: Vec::new(),
@@ -684,6 +689,7 @@ impl Engine {
                     if (i as u64) >= skip {
                         e.ledger.apply_block(&b).map_err(|err| format!("replay failed: {err}"))?;
                     }
+                    e.index_txs(&b);
                     e.accepted.insert((b.header().chain, b.header().height), (b, None));
                 }
                 Record::Cert(c) => {
@@ -880,6 +886,7 @@ impl Engine {
         self.persist(0, &b.to_bytes());
         let n = b.body.len();
         let anchor = b.header().anchor;
+        self.index_txs(&b);
         self.accepted.insert((c, h), (b, None));
         self.cands.remove(&c);
         self.quorum.remove(&c);
@@ -1399,6 +1406,51 @@ impl Engine {
             }
         }
         out
+    }
+
+    fn index_txs(&mut self, b: &Block) {
+        let (c, h) = (b.header().chain, b.header().height);
+        for (i, id) in b.body.tx_ids().into_iter().enumerate() {
+            self.tx_index.insert(id, (c, h, i as u32));
+        }
+    }
+
+    /// Status of a transaction against a confirmation threshold.
+    ///
+    /// Confirmations = blocks on the transaction's chain from its block to the
+    /// tip, inclusive (1 = in the latest block). Accepted blocks are never
+    /// reversed: a block with a finality certificate is final regardless of the
+    /// count, so the threshold is a policy for cautious recipients, not a
+    /// safety requirement.
+    pub fn tx_status_json(&self, id: &Hash, required: u64) -> serde_json::Value {
+        if let Some(&(c, h, pos)) = self.tx_index.get(id) {
+            let tip = self.ledger.tip(c).0;
+            let confirmations = tip.saturating_sub(h) + 1;
+            let (b, cert) = &self.accepted[&(c, h)];
+            serde_json::json!({
+                "txid": hex::encode(id),
+                "status": "confirmed",
+                "chain": chain_slug(c),
+                "height": h,
+                "position": pos,
+                "block": hex::encode(b.hash()),
+                "confirmations": confirmations,
+                "required": required,
+                "meets_threshold": confirmations >= required,
+                "final": cert.is_some(),
+                "finality": if cert.is_some() {
+                    "final: certified by > 2/3 of validator stake; accepted blocks are never reversed"
+                } else {
+                    "accepted by sampled quorum; certificate pending"
+                },
+            })
+        } else if self.mempool.iter().any(|t| &t.id() == id) {
+            serde_json::json!({ "txid": hex::encode(id), "status": "pending", "confirmations": 0, "required": required,
+                                "meets_threshold": required == 0, "final": false })
+        } else {
+            serde_json::json!({ "txid": hex::encode(id), "status": "unknown", "confirmations": 0, "required": required,
+                                "meets_threshold": false, "final": false })
+        }
     }
 
     pub fn block_json(&self, c: ChainId, h: u64) -> Option<serde_json::Value> {

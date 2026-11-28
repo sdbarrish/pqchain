@@ -20,6 +20,7 @@
 //! GET  /bridge/set/{k_height}              validator set at a Kerckhoffs height (hex)
 //! GET  /bridge/kheader/{k_height}          certified Kerckhoffs header + resulting set (hex)
 //! GET  /bridge/outbox/{dest_network}       bridge messages to a network, with proofs (hex)
+//! GET  /tx/{txid}?confirmations=N         transaction status and confirmations (default N = 20)
 //! POST /tx                          hex-encoded signed transaction
 
 use crate::codec::{Tx, Wire};
@@ -233,6 +234,20 @@ async fn bridge_outbox(State(e): State<Shared>, Path(dest): Path<String>) -> Rep
     Ok(Json(json!(items)))
 }
 
+async fn tx_status(
+    State(e): State<Shared>,
+    Path(txid): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Reply {
+    let id: crate::crypto::Hash =
+        hex::decode(&txid).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| bad("txid must be 32-byte hex"))?;
+    let required = match q.get("confirmations") {
+        Some(v) => v.parse().map_err(|_| bad("confirmations must be a number"))?,
+        None => crate::node::DEFAULT_CONFIRMATIONS,
+    };
+    Ok(Json(e.lock().unwrap().tx_status_json(&id, required)))
+}
+
 async fn zones(State(e): State<Shared>) -> Json<Value> {
     Json(e.lock().unwrap().status_json()["zones"].clone())
 }
@@ -299,6 +314,7 @@ pub async fn serve(addr: &str, engine: Shared) -> Result<(), String> {
         .route("/bridge/kheader/{h}", get(bridge_kheader))
         .route("/bridge/outbox/{dest}", get(bridge_outbox))
         .route("/tx", post(submit))
+        .route("/tx/{txid}", get(tx_status))
         .with_state(engine);
     let limiter = std::sync::Arc::new(crate::ratelimit::Limiter::new(RPC_RATE.0, RPC_RATE.1, 100_000));
     let app = app.layer(axum::middleware::from_fn_with_state(limiter, rate_limit));

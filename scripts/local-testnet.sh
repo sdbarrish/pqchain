@@ -256,6 +256,22 @@ for _ in $(seq 1 50); do grep -q "restored from disk" "$WORK/validator-0.log" &&
 ok "validator-0 $(grep -h "restored from disk" "$WORK/validator-0.log" | tail -1 | sed 's/^\[[^]]*\] //')"
 wait_all kerckhoffs 7 8100
 
+say "Confirmations"
+TX=$(wallet send --key "$WORK/alice.key" --to "$BOB" --amount 1 | awk '{print $NF}')
+wallet wait --txid "$TX" --confirmations 1 --timeout 30 | sed 's/^/  /'
+for i in $(seq 1 19); do
+  A0=$(height 8104 atbash)
+  wallet send --key "$WORK/alice.key" --to "$BOB" --amount 1 >/dev/null
+  wait_all atbash $((A0 + 1)) "${ALL[@]}"
+done
+wallet wait --txid "$TX" --timeout 60 | tail -2 | sed 's/^/  /'   # default threshold: 20
+ST=$(wallet tx-status --txid "$TX")
+ok "payment $(echo "$ST" | jget "d['txid'][:12]")…: $(echo "$ST" | jget "d['confirmations']") confirmations, final=$(echo "$ST" | jget "d['final']"), meets default threshold of $(echo "$ST" | jget "d['required']"): $(echo "$ST" | jget "d['meets_threshold']")"
+if OUT=$(wallet wait --txid "$TX" --confirmations 50 --timeout 3 2>&1); then fail "waiting for 50 confirmations should time out"; fi
+ok "waiting for 50 confirmations on a quiet chain times out with: $(echo "$OUT" | tail -1 | cut -c1-110)…"
+[ "$(wallet tx-status --txid "$(printf '0%.0s' $(seq 1 64))" | jget "d['status']")" = unknown ] || fail "unknown txid"
+ok "unknown transactions are reported as unknown"
+
 say "Rate limits"
 NID=$(rpc 8104 /network | jget "d['network_id']")
 (cd "$ROOT" && cargo build --release -q --example flood)

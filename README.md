@@ -98,6 +98,23 @@ scripts/bridge-testnet.sh                                           # two live n
 
 Not supported yet: bridges to non-PQ-Chain networks (Bitcoin, Ethereum), skipping light-client updates (every Kerckhoffs header is applied in order), and token types other than each network's native token.
 
+## Confirmations
+
+Every transaction can be tracked against a confirmation threshold (default **20**):
+
+```bash
+pqchain wallet tx-status --txid <id>                       # status, block, confirmations, final?
+pqchain wallet wait --txid <id>                            # block until 20 confirmations
+pqchain wallet wait --txid <id> --confirmations 5 --timeout 60
+curl http://127.0.0.1:8100/tx/<id>?confirmations=20         # same over RPC
+```
+
+Confirmations count blocks on the transaction's chain from its block to the tip (1 = in the latest
+block). They are a policy for cautious recipients, not a safety requirement: accepted blocks are never
+reversed, and a transaction is **final** as soon as its block has a finality certificate (more than 2/3
+of validator stake). Blocks are produced only when a chain has transactions, so on a quiet chain the
+count grows slowly; `wait` explains this when it times out.
+
 ## Key files
 
 Set `PQCHAIN_PASSPHRASE` before creating keys (`wallet new`, `testnet-init`) to encrypt them at rest

@@ -165,6 +165,9 @@ node id, key alg, key, weight)`. Used for `set_root` and bridge tracking.
   certificate is a set of distinct votes from more than 2/3 of the chain's stake at the block's anchor.
   Nodes that do not vote (full nodes, syncing nodes) accept a block when they hold such a certificate.
 - **Sync** transfers blocks only together with certificates.
+- **Confirmations** (reporting only, not a consensus rule): blocks from a transaction's block to its
+  chain's tip, inclusive. `GET /tx/{txid}?confirmations=N` reports the count, finality and whether it
+  meets `N` (default 20).
 
 ## 7. Relay messages (zones)
 

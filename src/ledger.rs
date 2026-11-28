@@ -1516,10 +1516,11 @@ impl Ledger {
             .get(&h.proposer)
             .filter(|v| !v.slashed)
             .ok_or("proposer is not an active validator")?;
-        // A validator slashed since the anchor may not propose either.
-        if self.validators.get(&h.proposer).is_none_or(|v| v.slashed) {
-            return Err("proposer is not an active validator".into());
-        }
+        // Validity depends only on the block, its parent state and the validator
+        // set at its anchor, never on how far this node has advanced the
+        // Kerckhoffs Chain (that would let honest nodes disagree). Declining to
+        // vote for blocks from since-slashed or exiting proposers, or with stale
+        // anchors, is a voting policy in the node (see `Engine::votable`).
         if self.scheduled_proposer(h.chain, h.height, &h.parent, h.round, h.anchor)
             != Some(h.proposer)
         {

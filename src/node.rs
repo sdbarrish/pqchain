@@ -28,6 +28,9 @@ pub const MAX_BLOCK_TXS: usize = 1_000;
 pub const MAX_MEMPOOL: usize = 10_000;
 pub const MAX_ORPHANS: usize = 256;
 pub const SYNC_BATCH: u64 = 32;
+/// Honest validators do not vote for blocks anchored more than this many
+/// Kerckhoffs blocks behind their own tip (C3).
+pub const MAX_ANCHOR_LAG: u64 = 8;
 /// How long a proposer waits for the parent block's certificate to form.
 pub const CERT_WAIT: Duration = Duration::from_millis(1_500);
 /// Confirmation threshold wallets and RPC report against unless asked otherwise.
@@ -625,6 +628,8 @@ pub struct Engine {
     next_poll: u64,
     votes: BTreeMap<(ChainId, u64), Vec<(Hash, Address, Signature)>>,
     wanted: BTreeSet<Hash>,
+    /// Valid blocks this node declined to vote for (logged once).
+    declined: BTreeSet<Hash>,
     wait_since: BTreeMap<ChainId, Instant>,
     /// When the latest block on each chain was accepted.
     accepted_at: BTreeMap<ChainId, Instant>,
@@ -662,6 +667,7 @@ impl Engine {
             next_poll: 1,
             votes: BTreeMap::new(),
             wanted: BTreeSet::new(),
+            declined: BTreeSet::new(),
             wait_since: BTreeMap::new(),
             accepted_at: BTreeMap::new(),
             proposed: BTreeSet::new(),
@@ -843,6 +849,17 @@ impl Engine {
         }
         if h == tip + 1 {
             match self.ledger.clone().apply_block(&b) {
+                Ok(()) if !self.votable(&b) => {
+                    // Valid but against voting policy: do not prefer or relay it.
+                    // If the network still finalizes it, it arrives via a certificate.
+                    if self.declined.insert(hash) {
+                        self.log(format!("not voting for {} #{h} {}: stale anchor or inactive proposer", c.name(), short(&hash)));
+                    }
+                    if self.orphans.len() < MAX_ORPHANS {
+                        self.orphans.push(b);
+                    }
+                    return;
+                }
                 Ok(()) => {
                     let q = self.quorum.entry(c).or_insert(Quorum {
                         pref: hash,
@@ -875,6 +892,15 @@ impl Engine {
         self.orphans.push(b);
     }
 
+    /// Voting policy (not validity): only vote for blocks whose proposer is
+    /// still active in this node's current view and whose anchor is recent.
+    fn votable(&self, b: &Block) -> bool {
+        let h = b.header();
+        let active = self.ledger.validators.get(&h.proposer).is_some_and(|v| v.weight() > 0);
+        let fresh = h.anchor + MAX_ANCHOR_LAG >= self.ledger.current_anchor();
+        active && fresh
+    }
+
     fn retry_orphans(&mut self) {
         let orphans = std::mem::take(&mut self.orphans);
         for b in orphans {
@@ -892,6 +918,9 @@ impl Engine {
         let n = b.body.len();
         let anchor = b.header().anchor;
         self.index_txs(&b);
+        if self.declined.len() > 10_000 {
+            self.declined.clear();
+        }
         self.accepted.insert((c, h), (b, None));
         self.cands.remove(&c);
         self.quorum.remove(&c);
@@ -974,8 +1003,12 @@ impl Engine {
     /// Accept a candidate as soon as a valid > 2/3 certificate exists for it.
     /// This is how full nodes (which do not vote) follow the chain.
     fn check_vote_finality(&mut self, c: ChainId, h: u64) {
-        let Some(cands) = self.cands.get(&c) else { return };
-        let found = cands.iter().find_map(|b| self.cert_from_votes(c, h, b).map(|cert| (b.clone(), cert)));
+        // Candidates we vote on, plus valid blocks we declined to vote for: if
+        // > 2/3 of stake certified one anyway, follow the network.
+        let pool = self.cands.get(&c).into_iter().flatten().chain(
+            self.orphans.iter().filter(|b| b.header().chain == c && b.header().height == h),
+        );
+        let found = pool.clone().find_map(|b| self.cert_from_votes(c, h, b).map(|cert| (b.clone(), cert)));
         if let Some((b, cert)) = found {
             self.accept(b, Some(cert), "finality certificate");
         }

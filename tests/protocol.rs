@@ -148,3 +148,32 @@ fn consensus_params_resist_split_brain() {
     assert!(ConsensusParams { k: 20, alpha: 12, beta: 15 }.validate().is_err());
     assert!(ConsensusParams::default().validate().is_ok());
 }
+
+/// Regression (C3 review): block validity must not depend on how far a node
+/// has advanced the Kerckhoffs Chain. A block by a proposer that is slashed
+/// *later* (in a Kerckhoffs block one node has applied and another has not)
+/// must be valid on both, or honest nodes could disagree and get stuck.
+#[test]
+fn block_validity_is_independent_of_kerckhoffs_progress() {
+    let (vals, _, _, l) = setup();
+    let x = proposer(&vals, &l, ChainId::Atbash);
+    let blk = propose(&l, x, Body::Atbash(vec![]), 1);
+    // Evidence: x signed two different Atbash headers for the same slot.
+    let evidence_a = propose(&l, x, Body::Atbash(vec![]), 2).signed;
+    let evidence_b = propose(&l, x, Body::Atbash(vec![]), 3).signed;
+    let slash = KerckhoffsTx { base: Transfer::default(), kind: KerckhoffsKind::Slash { a: Box::new(evidence_a), b: Box::new(evidence_b) } };
+    let mut ahead = l.clone();
+    let k = propose(&ahead, proposer(&vals, &ahead, ChainId::Kerckhoffs), Body::Kerckhoffs(vec![slash]), 4);
+    ahead.apply_block(&k).unwrap();
+    assert!(ahead.validators[&x.address()].slashed);
+    // Same block, same verdict on both nodes.
+    assert!(l.clone().apply_block(&blk).is_ok());
+    assert!(ahead.clone().apply_block(&blk).is_ok(), "validity must not depend on local Kerckhoffs progress");
+    let (mut a, mut b) = (l.clone(), ahead.clone());
+    a.apply_block(&blk).unwrap();
+    b.apply_block(&blk).unwrap();
+    assert_eq!(a.tip(ChainId::Atbash), b.tip(ChainId::Atbash));
+    // But blocks anchored after the slash are invalid for x everywhere.
+    let late = propose(&ahead, x, Body::Atbash(vec![]), 5);
+    assert!(ahead.clone().apply_block(&late).is_err());
+}

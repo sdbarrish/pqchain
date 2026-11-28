@@ -134,8 +134,11 @@ A block is valid iff all of:
 1. `height = tip + 1` and `parent = tip hash` for its chain; the chain is known.
 2. **Anchor.** Kerckhoffs blocks: `anchor = parent height`. Other chains: `anchor ≤ local Kerckhoffs tip`
    (otherwise "retry later") and not lower than the chain's previous anchor.
-3. The proposer is in the chain's validator set at `anchor` (zones: members only), is not slashed now,
-   and equals the stake-weighted leader for `(chain, height, parent, round)` over that set.
+3. The proposer is in the chain's validator set at `anchor` (zones: members only), is not slashed in
+   that set, and equals the stake-weighted leader for `(chain, height, parent, round)` over it. Validity
+   never depends on the validating node's current Kerckhoffs state. (Voting policy, not validity:
+   validators do not vote for blocks whose proposer is slashed or exiting in their current view, or whose
+   anchor is more than 8 Kerckhoffs blocks behind their tip.)
 4. The proposer's ML-DSA signature over the header hash verifies.
 5. `tx_root` = Merkle root of transaction ids; `msg_root` = Merkle root of relay messages (bridge
    messages on Playfair); for Kerckhoffs blocks `set_root` = hash of the resulting active set, otherwise

@@ -24,6 +24,7 @@ About 7,600 lines of Rust in `src/`, no `unsafe` (`#![forbid(unsafe_code)]`). Ou
 | `src/transport.rs` | ~250 | Hybrid handshake, encrypted framing | Transcript binding, nonce handling, limits |
 | `src/consensus.rs` | ~220 | Snowball reference, finality certificates, light client | Certificate threshold, duplicate votes |
 | `src/playfair.rs` | ~210 | Bridge light client and proof checks | Set tracking, proof validation |
+| `src/mempool.rs` | ~180 | Pending pool and fee market (policy, not consensus) | Eviction cannot drop valid dependants silently; fee measured, not declared |
 | `src/hamming.rs` | ~160 | Erasure coding, commitments, sampling | Commitment binding, reconstruction checks |
 | `src/rpc.rs`, `src/wallet.rs`, `src/main.rs` | ~1,240 | RPC server, wallet, CLI | Input handling (RPC is unauthenticated) |
 | `src/proofs.rs` | small | Kani harnesses | |

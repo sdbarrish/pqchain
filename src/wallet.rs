@@ -4,7 +4,7 @@
 use crate::codec::{Tx, Wire};
 use crate::crypto::*;
 use crate::ledger::*;
-use crate::network::native_transfer_from_pool;
+use crate::network::{estimate_fee, native_transfer_from_pool, native_transfer_sized};
 use crate::node::chain_slug;
 use serde_json::Value;
 
@@ -165,8 +165,10 @@ pub fn bridge_register(
         .map(|h| <(Address, Signature)>::from_bytes(&hex::decode(h).map_err(|e| e.to_string())?))
         .collect::<Result<Vec<_>, _>>()?;
     let pool = native_only(local.utxos(ChainId::Playfair, &key.address())?);
-    let (base, n) = native_transfer_from_pool(pool, Source::Local, key, vec![], None, crate::playfair::REGISTER_FEE - TX_FEE)?;
     let kind = crate::playfair::PlayfairKind::Register { network_id: rid, name: name.into(), k_height: k, validators, approvals };
+    let extra = PlayfairTx::proven(kind.clone()).to_bytes().len(); // validator list + approvals
+    let (base, n) =
+        native_transfer_sized(pool, Source::Local, key, vec![], None, crate::playfair::REGISTER_FEE - TX_FEE, extra)?;
     Ok((Tx::Playfair(PlayfairTx { base, kind }.sign(&vec![key; n])), rid))
 }
 
@@ -206,21 +208,32 @@ pub fn bridge_send(c: &Client, key: &Keypair, dest: Hash, recipient: Address, am
         Some(origin) => {
             let w = crate::playfair::wrapped_asset(&origin);
             let (mut picked, mut have_w, mut have_n) = (Vec::new(), 0u64, 0u64);
-            for (p, o) in &utxos {
-                if (o.asset == w && have_w < amount) || (o.asset == NATIVE && have_n < TX_FEE) {
-                    picked.push(*p);
-                    if o.asset == w { have_w += o.amount } else { have_n += o.amount }
+            for (p, o) in utxos.iter().filter(|(_, o)| o.asset == w) {
+                if have_w >= amount {
+                    break;
                 }
+                picked.push(*p);
+                have_w += o.amount;
             }
-            if have_w < amount || have_n < TX_FEE {
-                return Err(format!("need {amount} wrapped + {TX_FEE} native; have {have_w} + {have_n}"));
+            // Native inputs for the fee (which grows with each input added).
+            let fee_with = |n: usize| estimate_fee(key, n, 2, 0);
+            for (p, o) in utxos.iter().filter(|(_, o)| o.asset == NATIVE) {
+                if have_n >= fee_with(picked.len()) {
+                    break;
+                }
+                picked.push(*p);
+                have_n += o.amount;
+            }
+            let fee = fee_with(picked.len());
+            if have_w < amount || have_n < fee {
+                return Err(format!("need {amount} wrapped + {fee} native; have {have_w} + {have_n}"));
             }
             let mut outs = Vec::new();
             if have_w > amount {
                 outs.push(TxOut { owner: key.address(), asset: w, amount: have_w - amount });
             }
-            if have_n > TX_FEE {
-                outs.push(TxOut::native(key.address(), have_n - TX_FEE));
+            if have_n > fee {
+                outs.push(TxOut::native(key.address(), have_n - fee));
             }
             let spends: Vec<_> = picked.iter().map(|p| (*p, Source::Local, key)).collect();
             (Transfer::spend(&spends, outs), spends.len())
@@ -359,8 +372,8 @@ pub fn claim_rewards(c: &Client, key: &Keypair) -> Result<(Tx, u64), String> {
 /// Register a zone validated by `members` (primary validator node ids).
 pub fn create_zone(c: &Client, key: &Keypair, name: &str, members: Vec<Address>) -> Result<Tx, String> {
     let pool = native_only(c.utxos(ChainId::Kerckhoffs, &key.address())?);
-    let (base, n) = native_transfer_from_pool(pool, Source::Local, key, vec![], None, ZONE_FEE - TX_FEE)?;
     let kind = KerckhoffsKind::CreateZone { name: name.into(), members };
+    let (base, n) = native_transfer_sized(pool, Source::Local, key, vec![], None, ZONE_FEE - TX_FEE, kind_bytes(&kind))?;
     Ok(wrap(ChainId::Kerckhoffs, base, kind, n, key))
 }
 
@@ -379,20 +392,24 @@ pub fn relay_import(c: &Client, key: &Keypair, chain: ChainId) -> Result<(Tx, u6
         .collect::<Result<_, _>>()?;
     let proofs: Vec<RelayIn> = proofs.into_iter().filter(|p| p.msg.out.asset == NATIVE).collect();
     let total: u64 = proofs.iter().map(|p| p.msg.out.amount).sum();
-    if total <= TX_FEE {
-        return Err("no relay messages to claim".into());
+    // Each relay proof (header + certificate + path) is part of the transaction.
+    let proof_bytes: usize = proofs.iter().map(|p| p.to_bytes().len()).sum();
+    let fee = estimate_fee(key, proofs.len(), 1, proof_bytes);
+    if total <= fee {
+        return Err(format!("nothing worth claiming: {total} available, fee {fee}"));
     }
     let spends: Vec<_> = proofs.iter().map(|p| (p.msg.outpoint(), Source::Relay, key)).collect();
-    let mut base = Transfer::spend(&spends, vec![TxOut::native(key.address(), total - TX_FEE)]);
+    let mut base = Transfer::spend(&spends, vec![TxOut::native(key.address(), total - fee)]);
     base.relay_in = proofs;
     let n = spends.len();
-    Ok((Tx::Utxo(chain, AtbashTx { base, create_asset: None }.sign_for(chain, &vec![key; n])), total - TX_FEE))
+    Ok((Tx::Utxo(chain, AtbashTx { base, create_asset: None }.sign_for(chain, &vec![key; n])), total - fee))
 }
 
 /// Plain payment on either chain.
-pub fn send(c: &Client, key: &Keypair, chain: ChainId, to: Address, amount: u64) -> Result<Tx, String> {
+/// Pay `to`. `tip` is burned on top of the minimum fee for priority.
+pub fn send(c: &Client, key: &Keypair, chain: ChainId, to: Address, amount: u64, tip: u64) -> Result<Tx, String> {
     let pool = native_only(c.utxos(chain, &key.address())?);
-    let (base, n) = native_transfer_from_pool(pool, Source::Local, key, vec![TxOut::native(to, amount)], None, 0)?;
+    let (base, n) = native_transfer_from_pool(pool, Source::Local, key, vec![TxOut::native(to, amount)], None, tip)?;
     Ok(wrap(chain, base, KerckhoffsKind::Transfer, n, key))
 }
 
@@ -408,27 +425,34 @@ pub fn export(c: &Client, key: &Keypair, from: ChainId, to: ChainId, amount: u64
 pub fn import(c: &Client, key: &Keypair, chain: ChainId) -> Result<Tx, String> {
     let pool = native_only(c.atomic(chain, &key.address())?);
     let total: u64 = pool.iter().map(|(_, o)| o.amount).sum();
-    if total <= TX_FEE {
-        return Err("nothing to import".into());
+    let fee = estimate_fee(key, pool.len(), 1, 0);
+    if total <= fee {
+        return Err(format!("nothing worth importing: {total} available, fee {fee}"));
     }
     let spends: Vec<_> = pool.iter().map(|(p, _)| (*p, Source::Atomic, key)).collect();
-    let base = Transfer::spend(&spends, vec![TxOut::native(key.address(), total - TX_FEE)]);
+    let base = Transfer::spend(&spends, vec![TxOut::native(key.address(), total - fee)]);
     Ok(wrap(chain, base, KerckhoffsKind::Transfer, spends.len(), key))
+}
+
+/// Encoded size of a Kerckhoffs transaction kind (keys, member lists), which
+/// counts toward the size fee.
+fn kind_bytes(kind: &KerckhoffsKind) -> usize {
+    KerckhoffsTx { base: Transfer::default(), kind: kind.clone() }.to_bytes().len()
 }
 
 /// Register a new validator whose block-signing key is `node_key`; the
 /// wallet address becomes the withdrawal address.
 pub fn stake(c: &Client, key: &Keypair, node_key: PublicKey, amount: u64) -> Result<Tx, String> {
     let pool = native_only(c.utxos(ChainId::Kerckhoffs, &key.address())?);
-    let (base, n) = native_transfer_from_pool(pool, Source::Local, key, vec![], None, amount)?;
     let kind = KerckhoffsKind::AddValidator { signing_key: node_key, withdrawal: key.address(), stake: amount };
+    let (base, n) = native_transfer_sized(pool, Source::Local, key, vec![], None, amount, kind_bytes(&kind))?;
     Ok(wrap(ChainId::Kerckhoffs, base, kind, n, key))
 }
 
 pub fn delegate(c: &Client, key: &Keypair, node: Address, amount: u64) -> Result<Tx, String> {
     let pool = native_only(c.utxos(ChainId::Kerckhoffs, &key.address())?);
-    let (base, n) = native_transfer_from_pool(pool, Source::Local, key, vec![], None, amount)?;
     let kind = KerckhoffsKind::AddDelegator { node, stake: amount, reward: key.address() };
+    let (base, n) = native_transfer_sized(pool, Source::Local, key, vec![], None, amount, kind_bytes(&kind))?;
     Ok(wrap(ChainId::Kerckhoffs, base, kind, n, key))
 }
 

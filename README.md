@@ -35,7 +35,7 @@ Each chain is named after a piece of cryptographic history:
 | Accounts | Address of an ML-DSA-65 or SLH-DSA key; each transaction is signed and nonce-protected. |
 | Contracts | WebAssembly run by `wasmi` (deterministic interpreter) with fuel metering; floating point disabled. One exported function per method, optional `init` at deployment. |
 | Host API | `storage_read/write`, `caller`, `self_address`, `value`, `balance`, `input`, `output`, `log`, `transfer`. |
-| Fees | 1 + fuel used / 10,000, burned. A failed call is rolled back but pays for its fuel and uses its nonce. |
+| Fees | 1 + fuel used / 10,000, plus 1 per KB of transaction, burned. A failed call is rolled back but pays for its fuel and uses its nonce. |
 | Funding | Export from the Atbash Chain to `feistel`, then `feistel-import`. `feistel-export` sends funds back. |
 | Examples | `contracts/counter.wat` and `contracts/tipjar.wat` (owner-only withdrawal). |
 
@@ -59,7 +59,7 @@ Not yet supported: contract-to-contract calls, contract upgrades, an EVM compati
 
 | Piece | Implementation |
 |---|---|
-| Blobs | Up to 128 KB each (2 MB per block), tagged with an 8-byte namespace. Fee: 1 + 1 per 256 bytes, burned. |
+| Blobs | Up to 128 KB each (2 MB per block), tagged with an 8-byte namespace. Fee: 1 + 1 per 256 bytes of data, plus 1 per KB of the rest of the transaction, burned. |
 | Erasure coding | Reed–Solomon at rate 1/2: `k` data + `k` parity shards (`k` ≤ 64); any `k` shards rebuild the blob. |
 | Commitment | Merkle root over the shards (hash-based, post-quantum; no KZG). Validators re-encode every blob, so a certified block has a correct encoding. |
 | Light clients | Verify the block's finality certificate and the blob's inclusion in `tx_root`, then sample random shards with Merkle proofs. Withholding needs > half the shards, so `s` verified samples leave < 2^-s chance of unavailability. |

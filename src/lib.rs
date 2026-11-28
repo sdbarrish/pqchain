@@ -14,6 +14,7 @@ pub mod crypto;
 pub mod feistel;
 pub mod hamming;
 pub mod ledger;
+pub mod mempool;
 pub mod network;
 pub mod playfair;
 pub mod ratelimit;

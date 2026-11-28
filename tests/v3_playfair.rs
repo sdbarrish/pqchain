@@ -5,7 +5,11 @@ use pqchain::codec::Wire;
 use pqchain::consensus::FinalityCert;
 use pqchain::crypto::*;
 use pqchain::ledger::*;
-use pqchain::network::native_transfer;
+use pqchain::network::{estimate_fee, native_transfer};
+
+/// Registrations carry validator keys and approval signatures; lock enough
+/// native tokens for their size fee on top of the registration fee.
+const REG_LOCK: u64 = REGISTER_FEE - TX_FEE + 40;
 use pqchain::playfair::*;
 
 struct Net {
@@ -54,11 +58,12 @@ impl Net {
             let w = wrapped_asset(&origin);
             let mut ins: Vec<OutPoint> = Vec::new();
             let (mut hw, mut hn) = (0, 0);
+            let fee = estimate_fee(&self.user, 4, 2, 0); // generous: overpaying is allowed
             for (p, o) in self.l.utxos_of(ChainId::Playfair, &self.user.address()) {
                 if o.asset == w && hw < amount { ins.push(p); hw += o.amount }
-                else if o.asset == NATIVE && hn < TX_FEE { ins.push(p); hn += o.amount }
+                else if o.asset == NATIVE && hn < fee { ins.push(p); hn += o.amount }
             }
-            let mut outs = vec![TxOut::native(self.user.address(), hn - TX_FEE)];
+            let mut outs = vec![TxOut::native(self.user.address(), hn - fee)];
             if hw > amount { outs.push(TxOut { owner: self.user.address(), asset: w, amount: hw - amount }); }
             let spends: Vec<_> = ins.iter().map(|p| (*p, Source::Local, &self.user)).collect();
             PlayfairTx { base: Transfer::spend(&spends, outs), kind }.sign(&vec![&self.user; spends.len()])
@@ -70,7 +75,7 @@ impl Net {
 fn register(local: &mut Net, remote: &Net) {
     let k = remote.l.current_anchor();
     let validators = from_ledger_set(remote.l.validators_at(k).unwrap());
-    let (base, n) = native_transfer(&local.l, ChainId::Playfair, Source::Local, &local.user, vec![], None, REGISTER_FEE - TX_FEE).unwrap();
+    let (base, n) = native_transfer(&local.l, ChainId::Playfair, Source::Local, &local.user, vec![], None, REG_LOCK).unwrap();
     let digest = registration_digest(&remote.l.network_id, "peer", k, &validators);
     let approvals = local.vals[..3].iter().map(|v| approve_registration(v, &digest)).collect();
     let kind = PlayfairKind::Register { network_id: remote.l.network_id, name: "peer".into(), k_height: k, validators, approvals };
@@ -87,7 +92,7 @@ fn registration_requires_local_validator_approval() {
     let validators = from_ledger_set(b.l.validators_at(k).unwrap());
     let digest = registration_digest(&b.l.network_id, "peer", k, &validators);
     let attempt = |approvers: &[&Keypair], name: &str| {
-        let (base, n) = native_transfer(&a.l, ChainId::Playfair, Source::Local, &a.user, vec![], None, REGISTER_FEE - TX_FEE).unwrap();
+        let (base, n) = native_transfer(&a.l, ChainId::Playfair, Source::Local, &a.user, vec![], None, REG_LOCK).unwrap();
         let approvals = approvers.iter().map(|v| approve_registration(v, &digest)).collect();
         let kind = PlayfairKind::Register { network_id: b.l.network_id, name: name.into(), k_height: k, validators: validators.clone(), approvals };
         a.l.clone().apply_playfair(&PlayfairTx { base, kind }.sign(&vec![&a.user; n]))
@@ -205,7 +210,7 @@ fn rules_on_routing_and_sync() {
     let unknown = a.send(c.l.network_id, c.user.address(), 5, a.l.network_id);
     assert!(a.l.clone().apply_playfair(&unknown).unwrap_err().contains("unknown destination"));
     // Self-registration is refused.
-    let (base, n) = native_transfer(&a.l, ChainId::Playfair, Source::Local, &a.user, vec![], None, REGISTER_FEE - TX_FEE).unwrap();
+    let (base, n) = native_transfer(&a.l, ChainId::Playfair, Source::Local, &a.user, vec![], None, REG_LOCK).unwrap();
     let own = from_ledger_set(&a.l.validators);
     let digest = registration_digest(&a.l.network_id, "me", 0, &own);
     let approvals = a.vals[..3].iter().map(|v| approve_registration(v, &digest)).collect();

@@ -73,13 +73,13 @@ fn export_import_moves_value_exactly_once() {
     let (_, a, _, mut l) = setup();
     let (base, n) = native_transfer(&l, ChainId::Atbash, Source::Local, &a, vec![], Some((ChainId::Kerckhoffs, vec![TxOut::native(a.address(), 500)])), 0).unwrap();
     l.apply_atbash(&AtbashTx { base, create_asset: None }.sign(&vec![&a; n])).unwrap();
-    let (base, n) = native_transfer(&l, ChainId::Kerckhoffs, Source::Atomic, &a, vec![TxOut::native(a.address(), 499)], None, 0).unwrap();
+    let (base, n) = native_transfer(&l, ChainId::Kerckhoffs, Source::Atomic, &a, vec![TxOut::native(a.address(), 490)], None, 0).unwrap();
     let imp = KerckhoffsTx { base, kind: KerckhoffsKind::Transfer }.sign(&vec![&a; n]);
     l.clone().apply_kerckhoffs(&imp).unwrap();
     let mut l2 = l.clone();
     l2.apply_kerckhoffs(&imp).unwrap();
     assert!(l2.apply_kerckhoffs(&imp).is_err(), "import replay must fail");
-    assert_eq!(l2.balance(ChainId::Kerckhoffs, &a.address(), &NATIVE), 499);
+    assert_eq!(l2.balance(ChainId::Kerckhoffs, &a.address(), &NATIVE), 500 - pqchain::network::estimate_fee(&a, 1, 2, 0)); // minus the size-based fee
 }
 
 #[test]

@@ -46,7 +46,9 @@ impl Net {
 #[test]
 fn import_funds_the_account_and_cannot_repeat() {
     let mut n = net();
-    assert_eq!(n.l.feistel.balance(&n.alice.address()), 50_000 - BASE_FEE);
+    // The import paid the base fee plus the size fee for its ~5 KB of signed bytes.
+    let bal = n.l.feistel.balance(&n.alice.address());
+    assert!((50_000 - BASE_FEE - 8..50_000 - BASE_FEE).contains(&bal), "{bal}");
     assert!(n.l.atomic_of(ChainId::Feistel, &n.alice.address()).is_empty());
     let r = n.send(true, 0, Action::Import { outpoints: vec![OutPoint { txid: [0; 32], index: 0 }] });
     assert!(r.unwrap_err().contains("no such export"));
@@ -103,7 +105,9 @@ fn infinite_loops_run_out_of_fuel() {
     // Out of fuel: the budget is exhausted (the last instruction may cost more
     // than the few units left), and the fee matches the fuel actually used.
     assert!(r.fuel_used <= 300_000 && r.fuel_used > 299_000, "{}", r.fuel_used);
-    assert_eq!(r.fee, fee_for_fuel(r.fuel_used));
+    // Fee = fuel actually used + the transaction's size fee (1 per KB).
+    let size_part = r.fee - fee_for_fuel(r.fuel_used);
+    assert!((1..=8).contains(&size_part), "{size_part}");
 }
 
 #[test]
@@ -137,7 +141,8 @@ fn export_returns_funds_to_atbash() {
     let pending = n.l.atomic_of(ChainId::Atbash, &n.alice.address());
     assert_eq!(pending.iter().map(|(_, o)| o.amount).sum::<u64>(), 7_000);
     let spends: Vec<_> = pending.iter().map(|(p, _)| (*p, Source::Atomic, &n.alice)).collect();
-    let base = Transfer::spend(&spends, vec![TxOut::native(n.alice.address(), 6_999)]);
+    let fee = pqchain::network::estimate_fee(&n.alice, spends.len(), 1, 0);
+    let base = Transfer::spend(&spends, vec![TxOut::native(n.alice.address(), 7_000 - fee)]);
     n.l.apply_atbash(&AtbashTx { base, create_asset: None }.sign(&vec![&n.alice; spends.len()])).unwrap();
 }
 

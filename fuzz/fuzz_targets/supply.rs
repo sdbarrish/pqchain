@@ -7,7 +7,7 @@ use libfuzzer_sys::fuzz_target;
 use pqchain::crypto::*;
 use pqchain::feistel::{Action, FeistelTx};
 use pqchain::ledger::*;
-use pqchain::network::native_transfer;
+use pqchain::network::{estimate_fee, native_transfer};
 use std::sync::OnceLock;
 
 struct Keys {
@@ -75,11 +75,12 @@ fn step(k: &Keys, l: &mut Ledger, c: &mut Cursor) -> Option<()> {
         3 => {
             let pool = l.atomic_of(ChainId::Kerckhoffs, &u.address());
             let total: u64 = pool.iter().map(|(_, o)| o.amount).sum();
-            if total <= TX_FEE {
+            let fee = estimate_fee(u, pool.len(), 1, 0);
+            if total <= fee {
                 return Some(());
             }
             let spends: Vec<_> = pool.iter().map(|(p, _)| (*p, Source::Atomic, u)).collect();
-            let b = Transfer::spend(&spends, vec![TxOut::native(u.address(), total - TX_FEE)]);
+            let b = Transfer::spend(&spends, vec![TxOut::native(u.address(), total - fee)]);
             l.apply_kerckhoffs(&KerckhoffsTx { base: b, kind: KerckhoffsKind::Transfer }.sign(&vec![u; spends.len()]))
         }
         4 => {
@@ -99,11 +100,12 @@ fn step(k: &Keys, l: &mut Ledger, c: &mut Cursor) -> Option<()> {
         7 => {
             let pool = l.atomic_of(ChainId::Atbash, &u.address());
             let total: u64 = pool.iter().map(|(_, o)| o.amount).sum();
-            if total <= TX_FEE {
+            let fee = estimate_fee(u, pool.len(), 1, 0);
+            if total <= fee {
                 return Some(());
             }
             let spends: Vec<_> = pool.iter().map(|(p, _)| (*p, Source::Atomic, u)).collect();
-            let b = Transfer::spend(&spends, vec![TxOut::native(u.address(), total - TX_FEE)]);
+            let b = Transfer::spend(&spends, vec![TxOut::native(u.address(), total - fee)]);
             l.apply_atbash(&AtbashTx { base: b, create_asset: None }.sign(&vec![u; spends.len()]))
         }
         8 => {

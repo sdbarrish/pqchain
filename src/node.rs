@@ -9,6 +9,7 @@ use crate::codec::*;
 use crate::consensus::{vote_msg, FinalityCert, LightClient, Params};
 use crate::crypto::*;
 use crate::ledger::*;
+use crate::mempool::Mempool;
 use crate::transport;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -620,7 +621,7 @@ pub struct Engine {
     accepted: BTreeMap<(ChainId, u64), (Block, Option<FinalityCert>)>,
     /// Where each accepted transaction is: (chain, block height, position).
     tx_index: std::collections::HashMap<Hash, (ChainId, u64, u32)>,
-    mempool: Vec<Tx>,
+    mempool: Mempool,
     cands: BTreeMap<ChainId, Vec<Block>>,
     orphans: Vec<Block>,
     quorum: BTreeMap<ChainId, Quorum>,
@@ -659,7 +660,7 @@ impl Engine {
             last_snapshot: 0,
             accepted: BTreeMap::new(),
             tx_index: std::collections::HashMap::new(),
-            mempool: Vec::new(),
+            mempool: Mempool::new(MAX_MEMPOOL),
             cands: BTreeMap::new(),
             orphans: Vec::new(),
             quorum: BTreeMap::new(),
@@ -767,7 +768,7 @@ impl Engine {
         for b in self.cands.values().flatten() {
             self.send(&peer, &Msg::Block(b.clone()));
         }
-        for t in self.mempool.iter().take(1_000) {
+        for t in self.mempool.txs().take(1_000) {
             self.send(&peer, &Msg::Tx(t.clone()));
         }
     }
@@ -813,26 +814,17 @@ impl Engine {
     // ── transactions ──
 
     pub fn submit_tx(&mut self, tx: Tx, from: Option<Address>) -> Result<Hash, String> {
-        let id = tx.id();
-        if self.mempool.iter().any(|t| t.id() == id) {
-            return Ok(id);
+        if self.mempool.contains(&tx.id()) {
+            return Ok(tx.id());
         }
-        if self.mempool.len() >= MAX_MEMPOOL {
-            return Err("mempool full".into());
-        }
-        let mut l = self.ledger.clone();
-        for t in &self.mempool {
-            let _ = t.apply(&mut l);
-        }
-        tx.apply(&mut l)?;
-        self.mempool.push(tx.clone());
+        // Validity plus the fee market: when full, only a higher fee rate gets in.
+        let id = self.mempool.insert(tx.clone(), &self.ledger)?;
         self.broadcast(&Msg::Tx(tx), from);
         Ok(id)
     }
 
     fn revalidate_mempool(&mut self) {
-        let mut l = self.ledger.clone();
-        self.mempool.retain(|t| t.apply(&mut l).is_ok());
+        self.mempool.revalidate(&self.ledger);
     }
 
     // ── blocks ──
@@ -1156,8 +1148,7 @@ impl Engine {
             if tip > 0 && parent_cert.is_none() && fresh {
                 continue;
             }
-            let txs: Vec<Tx> = self.mempool.iter().filter(|t| t.chain() == c).cloned().collect();
-            if txs.is_empty() {
+            if !self.mempool.txs().any(|t| t.chain() == c) {
                 self.wait_since.insert(c, now);
                 continue;
             }
@@ -1171,9 +1162,8 @@ impl Engine {
             if !self.proposed.insert((c, h + 1, round)) {
                 continue;
             }
-            let mut l = self.ledger.clone();
-            let picked: Vec<Tx> =
-                txs.into_iter().filter(|t| t.apply(&mut l).is_ok()).take(MAX_BLOCK_TXS).collect();
+            // Highest fee rate first (fee-free proofs and evidence ahead of all).
+            let picked = self.mempool.select(c, &self.ledger, MAX_BLOCK_TXS);
             if picked.is_empty() {
                 continue;
             }
@@ -1375,6 +1365,7 @@ impl Engine {
             "contracts": self.ledger.feistel.contracts.len(),
             "zones": zones,
             "mempool": self.mempool.len(),
+            "mempool_min_fee_rate_per_kb": self.mempool.min_rate_per_kb(),
             "state_root": hex::encode(self.ledger.state_root()),
             "total_stake": self.ledger.total_weight(),
             "burned": self.ledger.burned,
@@ -1491,7 +1482,7 @@ impl Engine {
                     "accepted by sampled quorum; certificate pending"
                 },
             })
-        } else if self.mempool.iter().any(|t| &t.id() == id) {
+        } else if self.mempool.contains(id) {
             serde_json::json!({ "txid": hex::encode(id), "status": "pending", "confirmations": 0, "required": required,
                                 "meets_threshold": required == 0, "final": false })
         } else {

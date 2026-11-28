@@ -91,6 +91,10 @@ enum WalletCmd {
         amount: u64,
         #[arg(long, default_value = "atbash")]
         chain: String,
+        /// Extra fee on top of the minimum, for priority when the network is
+        /// busy (nodes rank pending transactions by fee per byte).
+        #[arg(long, default_value_t = 0)]
+        tip: u64,
     },
     /// Move funds to the other chain (then run `import` there).
     Export {
@@ -581,9 +585,9 @@ fn wallet_cmd(rpc: &str, cmd: WalletCmd) -> Result<(), String> {
             };
             print_balance(&c, &a)?;
         }
-        WalletCmd::Send { key, to, amount, chain } => {
+        WalletCmd::Send { key, to, amount, chain, tip } => {
             let k = node::load_key(&key)?;
-            submit(&c, wallet::send(&c, &k, chain_from_str(&chain)?, Address::from_text(&to)?, amount)?)?;
+            submit(&c, wallet::send(&c, &k, chain_from_str(&chain)?, Address::from_text(&to)?, amount, tip)?)?;
         }
         WalletCmd::Export { key, amount, from, to } => {
             let k = node::load_key(&key)?;

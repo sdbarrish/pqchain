@@ -183,6 +183,25 @@ pub fn native_transfer(
     native_transfer_from_pool(pool, source, from, outputs, export, locked)
 }
 
+/// Bytes one signed input adds for this key (outpoint, source, key, signature).
+pub fn input_bytes(key: &Keypair) -> usize {
+    let sig = match key.alg() {
+        ALG_SLH_DSA_SHAKE_128S => SLH_SIG_LEN,
+        _ => SIG_LEN,
+    };
+    37 + 5 + key.public.bytes.len() + 5 + sig
+}
+
+const OUTPUT_BYTES: usize = 72;
+/// Covers the transaction wrapper and list headers; overpayment is burned.
+const FEE_MARGIN_BYTES: usize = 512;
+
+/// Minimum fee (base 1 + size fee) for a transaction signed by `key` with
+/// these inputs/outputs plus `extra_bytes` of kind-specific data.
+pub fn estimate_fee(key: &Keypair, n_inputs: usize, n_outputs: usize, extra_bytes: usize) -> u64 {
+    TX_FEE + size_fee(FEE_MARGIN_BYTES + n_inputs * input_bytes(key) + n_outputs * OUTPUT_BYTES + extra_bytes)
+}
+
 /// Like [`native_transfer`] but from an explicit UTXO list (remote wallets).
 pub fn native_transfer_from_pool(
     pool: Vec<(OutPoint, TxOut)>,
@@ -192,9 +211,34 @@ pub fn native_transfer_from_pool(
     export: Option<(ChainId, Vec<TxOut>)>,
     locked: u64,
 ) -> Result<(Transfer, usize), String> {
+    native_transfer_sized(pool, source, from, outputs, export, locked, 0)
+}
+
+/// Like [`native_transfer_from_pool`], for transactions carrying
+/// `extra_bytes` of kind-specific data (registrations, proofs, member lists).
+pub fn native_transfer_sized(
+    pool: Vec<(OutPoint, TxOut)>,
+    source: Source,
+    from: &Keypair,
+    outputs: Vec<TxOut>,
+    export: Option<(ChainId, Vec<TxOut>)>,
+    locked: u64,
+    extra_bytes: usize,
+) -> Result<(Transfer, usize), String> {
     let sent: u64 = outputs.iter().chain(export.iter().flat_map(|(_, e)| e)).map(|o| o.amount).sum();
-    let need = sent + locked + TX_FEE;
-    let (ins, total) = select_from_pool(pool, need)?;
+    let n_out = outputs.len() + export.as_ref().map_or(0, |(_, e)| e.len()) + 1; // + change
+    // The fee depends on how many inputs are needed, which depends on the fee.
+    let (mut n_in, mut picked) = (1usize, None);
+    for _ in 0..8 {
+        let need = sent + locked + estimate_fee(from, n_in, n_out, extra_bytes);
+        let (ins, total) = select_from_pool(pool.clone(), need)?;
+        if ins.len() <= n_in {
+            picked = Some((ins, total, need));
+            break;
+        }
+        n_in = ins.len();
+    }
+    let (ins, total, need) = picked.ok_or("could not settle the fee")?;
     let spends: Vec<_> = ins.iter().map(|p| (*p, source, from)).collect();
     let mut outs = outputs;
     if total > need {

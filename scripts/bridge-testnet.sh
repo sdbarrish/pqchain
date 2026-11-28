@@ -111,7 +111,7 @@ ok "re-delivering the same message was rejected (already received)"
 
 say "B -> A: bob sends 400 back (burned on B, released from escrow on A)"
 P=$(h "$B" playfair)
-w "$B" send --key "$WORK/b/faucet.key" --to "$BOB" --amount 10 --chain playfair >/dev/null   # fee money
+w "$B" send --key "$WORK/b/faucet.key" --to "$BOB" --amount 50 --chain playfair >/dev/null   # fee money (1 + 1 per KB)
 wait_h "$B" playfair $((P + 1))
 P=$(h "$B" playfair)
 w "$B" bridge-send --key "$WORK/bob.key" --dest-network "$AID" --recipient "$ALICE" --amount 400 --wrapped-origin "$AID" | sed 's/^/  B: /'

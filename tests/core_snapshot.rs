@@ -21,7 +21,7 @@ fn busy_ledger() -> Ledger {
         vals.iter().find(|k| k.address() == who).unwrap()
     };
     // Zone registration + exit + delegation on Kerckhoffs.
-    let base = Transfer::spend(&[(OutPoint { txid: [7; 32], index: 0 }, Source::Local, &alice)], vec![TxOut::native(alice.address(), 900)]);
+    let base = Transfer::spend(&[(OutPoint { txid: [7; 32], index: 0 }, Source::Local, &alice)], vec![TxOut::native(alice.address(), 890)]); // zone fee + size fee
     let zone = KerckhoffsTx { base, kind: KerckhoffsKind::CreateZone { name: "games".into(), members: vals[..3].iter().map(|v| v.address()).collect() } }.sign(&[&alice]);
     let exit = KerckhoffsTx::exit(vals[3].address(), &vals[3]);
     let b = propose(&l, key(&l, ChainId::Kerckhoffs), Body::Kerckhoffs(vec![zone, exit]), 1);

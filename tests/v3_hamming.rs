@@ -121,8 +121,10 @@ fn blobs_pay_per_byte_and_must_match_their_commitment() {
     let before = n.l.burned;
     let tx = n.post(blob(3_000));
     let tx = BlobTx::from_bytes(&tx.to_bytes()).unwrap();
+    // Data pays the blob rate; the rest of the transaction pays the size fee.
+    let envelope = tx.to_bytes().len() - tx.data.len();
     n.block(vec![tx]).unwrap();
-    assert_eq!(n.l.burned - before, blob_fee(3_000));
+    assert_eq!(n.l.burned - before, blob_fee(3_000) + size_fee(envelope));
     // A proposer cannot swap the data under an honest commitment...
     let mut lie = n.post(blob(2_000));
     lie.data[7] ^= 1;

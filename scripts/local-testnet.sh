@@ -188,15 +188,18 @@ INBOX=$(rpc 8104 "/inbox/zone-0/$ALICE" | jget "[(m['amount'], m['proof_bytes'])
 ok "relay message waiting in alice's zone-0 inbox (amount, proof size): $INBOX"
 wallet relay-import --key "$WORK/alice.key" --chain zone-0 | sed 's/^/  /'
 wait_zone 0 1 "${ALL[@]}"
-[ "$(native 8104 zone-0 "$ALICE")" = 3999 ] || fail "alice should hold 3999 on zone-0"
-ok "alice claimed 3999 on zone-0 (proof checked against primary validators' certificate)"
+A_Z=$(native 8104 zone-0 "$ALICE")
+# The claim pays 1 + 1 per KB; the relay proof (header + certificate) makes it several KB.
+{ [ "$A_Z" -lt 4000 ] && [ "$A_Z" -ge 3950 ]; } || fail "alice should hold 4000 minus the size fee on zone-0, has $A_Z"
+ok "alice claimed $A_Z on zone-0, fee $((4000 - A_Z)) by size (proof checked against primary validators' certificate)"
 wallet send --key "$WORK/alice.key" --to "$BOB" --amount 1500 --chain zone-0 | sed 's/^/  /'
 wait_zone 0 2 "${ALL[@]}"
 wallet export --key "$WORK/bob.key" --amount 1000 --from zone-0 --to atbash | sed 's/^/  /'
 wait_zone 0 3 "${ALL[@]}"
 wallet relay-import --key "$WORK/bob.key" --chain atbash | sed 's/^/  /'
 wait_all atbash 11 "${ALL[@]}"
-[ "$(native 8104 atbash "$BOB")" = $((BOB_A0 + 999)) ] || fail "bob should have received 999 on atbash"
+B_GAIN=$(( $(native 8104 atbash "$BOB") - BOB_A0 ))
+{ [ "$B_GAIN" -lt 1000 ] && [ "$B_GAIN" -ge 950 ]; } || fail "bob should have received 1000 minus the size fee on atbash, got $B_GAIN"
 ok "bob paid on zone-0, moved 1000 back to atbash (proof checked against zone members' certificate)"
 if grep -h "proposing Zone 0" "$WORK"/validator-3.log "$WORK"/validator-4.log "$WORK"/full-0.log 2>/dev/null | grep -q .; then
   fail "a non-member proposed a zone block"

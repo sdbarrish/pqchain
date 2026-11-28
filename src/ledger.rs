@@ -21,6 +21,19 @@ pub type AssetId = Hash;
 pub const NATIVE: AssetId = [0u8; 32];
 
 pub const TX_FEE: u64 = 1;
+/// Every paid transaction also pays 1 per started KiB of its signed size.
+/// Post-quantum signatures are large (ML-DSA-65 3,309 B; SLH-DSA 7,856 B),
+/// so a flat fee badly underpriced the bytes every node stores (D6).
+pub const BYTES_PER_FEE_UNIT: u64 = 1024;
+
+pub fn size_fee(bytes: usize) -> u64 {
+    (bytes as u64).div_ceil(BYTES_PER_FEE_UNIT)
+}
+
+fn wire_len<T: crate::codec::Wire>(t: &T) -> usize {
+    t.to_bytes().len()
+}
+
 pub const MIN_VALIDATOR_STAKE: u64 = 2_000;
 pub const MIN_DELEGATION: u64 = 25;
 pub const MAX_DELEGATION_FACTOR: u64 = 5;
@@ -1026,7 +1039,8 @@ impl Ledger {
         if tx.max_fuel > MAX_FUEL {
             return Err(format!("max_fuel above the {MAX_FUEL} limit"));
         }
-        let max_fee = tx.max_fee();
+        let size_part = size_fee(wire_len(tx));
+        let max_fee = tx.max_fee() + size_part;
         let receipt = if let Action::Import { outpoints } = &tx.action {
             let unique: BTreeSet<_> = outpoints.iter().collect();
             if outpoints.is_empty() || outpoints.len() > 256 || unique.len() != outpoints.len() {
@@ -1040,7 +1054,7 @@ impl Ledger {
                 }
                 total += o.amount;
             }
-            if total < BASE_FEE {
+            if total < BASE_FEE + size_part {
                 return Err("import smaller than the fee".into());
             }
             for p in outpoints {
@@ -1077,7 +1091,7 @@ impl Ledger {
                 }
             }
         };
-        let fee = feistel::fee_for_fuel(receipt.fuel_used);
+        let fee = feistel::fee_for_fuel(receipt.fuel_used) + size_part;
         self.feistel.debit_pub(&sender, fee)?;
         self.burned += fee;
         let receipt = Receipt { fee, ..receipt };
@@ -1102,11 +1116,15 @@ impl Ledger {
         let get = |m: &BTreeMap<AssetId, u128>, a: &AssetId| m.get(a).copied().unwrap_or(0);
         // Which non-native asset (if any) this kind moves out, and how much native it locks.
         let (moved, native_locked, fee) = match &tx.kind {
-            PlayfairKind::Transfer => (None, 0, TX_FEE),
-            PlayfairKind::Register { .. } => (None, 0, playfair::REGISTER_FEE),
+            PlayfairKind::Transfer => (None, 0, TX_FEE + size_fee(wire_len(tx))),
+            PlayfairKind::Register { .. } => (None, 0, playfair::REGISTER_FEE + size_fee(wire_len(tx))),
             PlayfairKind::Update { .. } | PlayfairKind::Receive { .. } => (None, 0, 0),
-            PlayfairKind::Send { origin, amount, .. } if *origin == self.network_id => (None, *amount, TX_FEE),
-            PlayfairKind::Send { origin, amount, .. } => (Some((playfair::wrapped_asset(origin), *amount)), 0, TX_FEE),
+            PlayfairKind::Send { origin, amount, .. } if *origin == self.network_id => {
+                (None, *amount, TX_FEE + size_fee(wire_len(tx)))
+            }
+            PlayfairKind::Send { origin, amount, .. } => {
+                (Some((playfair::wrapped_asset(origin), *amount)), 0, TX_FEE + size_fee(wire_len(tx)))
+            }
         };
         for asset in ins.keys().chain(outs.keys()).filter(|a| **a != NATIVE) {
             let (i, o) = (get(&ins, asset), get(&outs, asset));
@@ -1214,7 +1232,10 @@ impl Ledger {
         }
         let n_in = ins.get(&NATIVE).copied().unwrap_or(0);
         let n_out = outs.get(&NATIVE).copied().unwrap_or(0);
-        if n_in < n_out + hamming::blob_fee(tx.data.len()) as u128 {
+        // Blob bytes pay the per-256-byte blob fee; the rest of the transaction
+        // pays the size fee.
+        let fee = hamming::blob_fee(tx.data.len()) + size_fee(wire_len(tx) - tx.data.len());
+        if n_in < n_out + fee as u128 {
             return Err("inputs do not cover outputs + blob fee".into());
         }
         self.burned += (n_in - n_out) as u64;
@@ -1240,8 +1261,9 @@ impl Ledger {
         let get = |m: &BTreeMap<AssetId, u128>, a: &AssetId| m.get(a).copied().unwrap_or(0);
 
         let (n_in, n_out) = (get(&ins, &NATIVE), get(&outs, &NATIVE));
-        if n_in < n_out + TX_FEE as u128 {
-            return Err("native inputs do not cover outputs + fee".into());
+        let fee = TX_FEE + size_fee(wire_len(tx));
+        if n_in < n_out + fee as u128 {
+            return Err(format!("native inputs do not cover outputs + fee ({fee})"));
         }
         for asset in ins.keys().chain(outs.keys()).filter(|a| **a != NATIVE) {
             let (i, o) = (get(&ins, asset), get(&outs, asset));
@@ -1282,13 +1304,15 @@ impl Ledger {
         let (stake, fee) = match &tx.kind {
             // Reporting misbehaviour is free; an exit is authorized by its signature.
             KerckhoffsKind::Slash { .. } | KerckhoffsKind::Exit { .. } => (0, 0),
-            KerckhoffsKind::CreateZone { .. } => (0, ZONE_FEE),
+            KerckhoffsKind::CreateZone { .. } => (0, ZONE_FEE + size_fee(wire_len(tx))),
             KerckhoffsKind::ClaimRewards { .. } => (0, 0),
-            KerckhoffsKind::AddValidator { stake, .. } | KerckhoffsKind::AddDelegator { stake, .. } => (*stake, TX_FEE),
-            KerckhoffsKind::Transfer => (0, TX_FEE),
+            KerckhoffsKind::AddValidator { stake, .. } | KerckhoffsKind::AddDelegator { stake, .. } => {
+                (*stake, TX_FEE + size_fee(wire_len(tx)))
+            }
+            KerckhoffsKind::Transfer => (0, TX_FEE + size_fee(wire_len(tx))),
         };
         if n_in < n_out + stake as u128 + fee as u128 {
-            return Err("inputs do not cover outputs + stake + fee".into());
+            return Err(format!("inputs do not cover outputs + stake + fee ({fee})"));
         }
         self.burned += (n_in - n_out - stake as u128) as u64;
 

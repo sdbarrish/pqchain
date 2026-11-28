@@ -4,7 +4,7 @@ use pqchain::codec::Wire;
 use pqchain::consensus::FinalityCert;
 use pqchain::crypto::*;
 use pqchain::ledger::*;
-use pqchain::network::native_transfer;
+use pqchain::network::{estimate_fee, native_transfer};
 
 struct Net {
     vals: Vec<Keypair>,
@@ -50,7 +50,7 @@ impl Net {
     }
     fn create_zone(&mut self, members: &[usize]) -> Result<(), String> {
         let spend = (OutPoint { txid: [7; 32], index: 0 }, Source::Local, &self.alice);
-        let base = Transfer::spend(&[spend], vec![TxOut::native(self.alice.address(), 1_000 - ZONE_FEE)]);
+        let base = Transfer::spend(&[spend], vec![TxOut::native(self.alice.address(), 1_000 - ZONE_FEE - 10)]); // + size fee (overpaying is allowed)
         let kind = KerckhoffsKind::CreateZone {
             name: "games".into(),
             members: members.iter().map(|i| self.vals[*i].address()).collect(),
@@ -78,9 +78,10 @@ impl Net {
     }
     fn claim(&self, chain: ChainId, proof: RelayIn) -> AtbashTx {
         let amount = proof.msg.out.amount;
+        let fee = estimate_fee(&self.alice, 1, 1, proof.to_bytes().len());
         let mut base = Transfer::spend(
             &[(proof.msg.outpoint(), Source::Relay, &self.alice)],
-            vec![TxOut::native(self.alice.address(), amount - TX_FEE)],
+            vec![TxOut::native(self.alice.address(), amount - fee)],
         );
         base.relay_in = vec![proof];
         AtbashTx { base, create_asset: None }.sign_for(chain, &[&self.alice])
@@ -110,7 +111,7 @@ fn zone_registration_rules() {
     let outsider = Keypair::generate().address();
     let bad = |n: &Net, members: Vec<Address>| {
         let spend = (OutPoint { txid: [7; 32], index: 0 }, Source::Local, &n.alice);
-        let base = Transfer::spend(&[spend], vec![TxOut::native(n.alice.address(), 900)]);
+        let base = Transfer::spend(&[spend], vec![TxOut::native(n.alice.address(), 890)]);
         let tx = KerckhoffsTx { base, kind: KerckhoffsKind::CreateZone { name: "z".into(), members } }.sign(&[&n.alice]);
         n.l.clone().apply_kerckhoffs(&tx)
     };
@@ -143,7 +144,10 @@ fn relay_atbash_to_zone_and_back() {
     let claim = n.claim(Z, proof.clone());
     let claim = AtbashTx::from_bytes(&claim.to_bytes()).unwrap(); // proofs survive the wire
     n.block(Z, Body::Atbash(vec![claim.clone()])).unwrap();
-    assert_eq!(n.l.balance(Z, &n.alice.address(), &NATIVE), 4_999);
+    // The claim carries a header, certificate and Merkle path, so its size fee is several units.
+    let fee = estimate_fee(&n.alice, 1, 1, proof.to_bytes().len());
+    assert!(fee > TX_FEE + 4);
+    assert_eq!(n.l.balance(Z, &n.alice.address(), &NATIVE), 5_000 - fee);
 
     // Claiming the same message twice fails.
     let mut again = n.l.clone();

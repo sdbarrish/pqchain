@@ -74,7 +74,7 @@ A `Transfer` has inputs, outputs, an optional export (destination chain + output
 - **Atomicity:** applying a transaction either fully succeeds or leaves the state unchanged.
 
 ### 4.2 Atbash (`apply_utxo`)
-Fee `TX_FEE = 1`. An optional `create_asset {name ≤ 64 B, supply}` mints a new asset whose id is
+Fee `TX_FEE + size_fee(tx)` (§9). An optional `create_asset {name ≤ 64 B, supply}` mints a new asset whose id is
 `H("pqchain/asset", first input outpoint)` (globally unique); outputs of that asset must equal `supply`.
 
 ### 4.3 Kerckhoffs (`apply_kerckhoffs`)
@@ -93,9 +93,10 @@ All amounts are native. Kinds:
 ### 4.4 Feistel (`apply_feistel`, `src/feistel.rs`)
 Transaction: sender public key (ML-DSA or SLH-DSA), nonce, `max_fuel ≤ 50,000,000`, action, signature.
 - Valid iff signature verifies, nonce equals the sender's current nonce, and balance ≥
-  `max_fee + value` where `max_fee = 1 + ⌈max_fuel / 10,000⌉`.
+  `max_fee + value` where `max_fee = 1 + ⌈max_fuel / 10,000⌉ + size_fee(tx)`. The fee charged is
+  `1 + ⌈fuel used / 10,000⌉ + size_fee(tx)`.
 - `Import` consumes atomic-memory exports to Feistel owned by the sender (1–256 distinct outpoints),
-  credits them, pays `BASE_FEE`.
+  credits them, pays `BASE_FEE + size_fee(tx)`.
 - `Export` debits and creates an atomic-memory output to the sender's address on Atbash.
 - `Transfer`, `Deploy`, `Call` execute on a scratch copy. On success the copy replaces the state; on
   failure it is discarded. **Either way** the nonce increments and the fee
@@ -108,7 +109,7 @@ Transaction: sender public key (ML-DSA or SLH-DSA), nonce, `max_fuel ≤ 50,000,
 
 ### 4.5 Hamming (`apply_blob`, `src/hamming.rs`)
 A blob transaction has a transfer, an 8-byte namespace, a commitment and data (≤ 128 KiB; ≤ 2 MiB per
-block). Fee: `1 + ⌈len / 256⌉`.
+block). Fee: `1 + ⌈len / 256⌉` for the data plus `size_fee` of the rest of the transaction.
 - Encoding: `k = clamp(⌈len/64⌉, 1, 64)` data shards of `⌈len/k⌉` bytes (zero-padded) plus `k`
   Reed–Solomon parity shards over GF(2⁸).
 - Commitment: `{len, k, root}` with `root = MerkleRoot(H("pqchain/hamming/shard", i, shard_i))`.
@@ -198,7 +199,9 @@ at most once (keyed by source chain and outpoint). The Kerckhoffs Chain never ex
 
 | Item | Value |
 |---|---|
-| Fees | Atbash, Kerckhoffs, Playfair transfers: 1. Blobs: 1 + ⌈len/256⌉. Feistel: 1 + ⌈fuel/10,000⌉. Zone creation and bridge registration: 100. All fees are burned. |
+| Size fee | Every fee-paying transaction also pays `size_fee(tx) = ⌈encoded bytes / 1,024⌉` (consensus rule). A typical ML-DSA payment is ~5.4 KB, so it pays 1 + 6 = 7; an SLH-DSA (cold key) input adds ~8 KB. Blob data is excluded (it has its own rate). Transactions that pay no fee (slashing evidence, exits, reward claims, bridge updates and receipts) are limited by validity instead. |
+| Fees | Base part: Atbash, Kerckhoffs, Playfair transfers: 1. Blobs: 1 + ⌈len/256⌉. Feistel: 1 + ⌈fuel/10,000⌉. Zone creation and bridge registration: 100. Plus the size fee. Paying more is allowed (inputs may exceed outputs + fee); the excess is part of the fee. All fees are burned. |
+| Fee market (node policy) | Nodes keep up to 10,000 pending transactions and rank them by fee per byte, measured as the amount the ledger burns when applying the transaction. A full pool admits a transaction only if it pays a higher rate than the cheapest pending one, which is evicted. Proposers fill blocks highest rate first (fee-free transactions ahead of all, a transaction whose parent is cheaper retried after it). `wallet send --tip N` adds `N` to the fee; `/status` reports `mempool_min_fee_rate_per_kb`. |
 | Issuance | Per block on any chain: `BLOCK_REWARD >> era` (1,000, then 500, 250, …), where era *k* lasts until `20,000,000 × (1 − 2^-(k+1))` has been minted; never more than `MAX_ISSUANCE = 20,000,000` in total. A block's reward is paid when the next block on its chain carries its finality certificate (`last_cert`, committed by the header's `last_cert_hash`), and only to the validators who signed it; absent validators' shares are never issued. Shares are by weight over all active validators, rounded down. |
 | Delegation | A validator's share is split by own stake : delegated stake. The validator keeps 10% of the delegators' part as commission. Delegators are paid pro rata. |
 | Invariant | `native held + burned = genesis supply + minted` (checked by the `supply` fuzzer). |

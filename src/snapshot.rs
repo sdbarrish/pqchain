@@ -35,7 +35,7 @@ fn count(r: &mut Reader) -> DecodeResult<u64> {
     Ok(n)
 }
 
-fn put_utxos(w: &mut Writer, m: &BTreeMap<OutPoint, TxOut>) {
+fn put_utxos(w: &mut Writer, m: &Map<OutPoint, TxOut>) {
     w.u64(m.len() as u64);
     for (p, o) in m {
         p.put(w);
@@ -43,8 +43,8 @@ fn put_utxos(w: &mut Writer, m: &BTreeMap<OutPoint, TxOut>) {
     }
 }
 
-fn get_utxos(r: &mut Reader) -> DecodeResult<BTreeMap<OutPoint, TxOut>> {
-    let (mut m, mut prev) = (BTreeMap::new(), None);
+fn get_utxos(r: &mut Reader) -> DecodeResult<Map<OutPoint, TxOut>> {
+    let (mut m, mut prev) = (Map::new(), None);
     for _ in 0..count(r)? {
         let k = ordered(&mut prev, OutPoint::get(r)?)?;
         m.insert(k, TxOut::get(r)?);
@@ -99,7 +99,7 @@ fn get_set(r: &mut Reader) -> DecodeResult<ValidatorSet> {
     Ok(s)
 }
 
-fn put_amounts(w: &mut Writer, m: &BTreeMap<Address, u64>) {
+fn put_amounts(w: &mut Writer, m: &Map<Address, u64>) {
     w.u64(m.len() as u64);
     for (a, n) in m {
         a.put(w);
@@ -107,8 +107,8 @@ fn put_amounts(w: &mut Writer, m: &BTreeMap<Address, u64>) {
     }
 }
 
-fn get_amounts(r: &mut Reader) -> DecodeResult<BTreeMap<Address, u64>> {
-    let (mut m, mut prev) = (BTreeMap::new(), None);
+fn get_amounts(r: &mut Reader) -> DecodeResult<Map<Address, u64>> {
+    let (mut m, mut prev) = (Map::new(), None);
     for _ in 0..count(r)? {
         let k = ordered(&mut prev, Address::get(r)?)?;
         m.insert(k, r.u64()?);
@@ -287,7 +287,7 @@ pub fn decode(b: &[u8]) -> DecodeResult<(Ledger, u64)> {
             let k = ordered(&mut prev_key, r.bytes()?)?;
             storage.insert(k, r.bytes()?);
         }
-        f.contracts.insert(a, Contract { code, code_hash, creator, storage });
+        f.contracts.insert(a, Contract { code: std::sync::Arc::new(code), code_hash, creator, storage: storage.into_iter().collect() });
     }
     l.feistel = f;
     r.finish()?;

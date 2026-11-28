@@ -36,7 +36,15 @@ pub const BLOCK_REWARD: u64 = 1_000;
 /// Commission a validator keeps from its delegators' share (basis points).
 pub const DELEGATION_FEE_BPS: u64 = 1_000; // 10%
 
-static EMPTY_UTXOS: BTreeMap<OutPoint, TxOut> = BTreeMap::new();
+/// Persistent (copy-on-write) ordered map and set. Cloning is O(1) and an
+/// update copies only the touched path, so scratch copies of the ledger (one
+/// per transaction for atomicity, one per block) cost almost nothing however
+/// large the state grows. Iteration order equals BTreeMap's, so state roots
+/// and snapshots are unchanged.
+pub type Map<K, V> = imbl::OrdMap<K, V>;
+pub type Set<T> = imbl::OrdSet<T>;
+
+static EMPTY_UTXOS: std::sync::LazyLock<Map<OutPoint, TxOut>> = std::sync::LazyLock::new(Map::new);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ChainId {
@@ -646,10 +654,10 @@ pub struct Delegation {
 /// full node) holds its own copy and re-executes every block.
 #[derive(Clone, Debug, Default)]
 pub struct Ledger {
-    pub atbash_utxos: BTreeMap<OutPoint, TxOut>,
-    pub kerckhoffs_utxos: BTreeMap<OutPoint, TxOut>,
-    pub hamming_utxos: BTreeMap<OutPoint, TxOut>,
-    pub playfair_utxos: BTreeMap<OutPoint, TxOut>,
+    pub atbash_utxos: Map<OutPoint, TxOut>,
+    pub kerckhoffs_utxos: Map<OutPoint, TxOut>,
+    pub hamming_utxos: Map<OutPoint, TxOut>,
+    pub playfair_utxos: Map<OutPoint, TxOut>,
     /// This network's id (from genesis); bridge messages are addressed by it.
     pub network_id: Hash,
     /// Light clients of other networks, by network id.
@@ -657,9 +665,9 @@ pub struct Ledger {
     /// Native tokens escrowed for each counterparty network.
     pub escrowed: BTreeMap<Hash, u64>,
     /// Bridge messages already received: (source network, message hash).
-    pub bridge_received: BTreeSet<(Hash, Hash)>,
+    pub bridge_received: Set<(Hash, Hash)>,
     /// (destination chain, outpoint) -> output waiting to be imported.
-    pub atomic: BTreeMap<(ChainId, OutPoint), TxOut>,
+    pub atomic: Map<(ChainId, OutPoint), TxOut>,
     pub validators: ValidatorSet,
     /// Snapshot of the validator set after each Kerckhoffs block (shared, cheap to clone).
     pub validator_history: BTreeMap<u64, Arc<ValidatorSet>>,
@@ -669,18 +677,18 @@ pub struct Ledger {
     /// Anchor of the last accepted block on each chain (must not go backwards).
     pub anchors: BTreeMap<ChainId, u64>,
     pub zones: BTreeMap<u32, Zone>,
-    pub zone_utxos: BTreeMap<u32, BTreeMap<OutPoint, TxOut>>,
+    pub zone_utxos: BTreeMap<u32, Map<OutPoint, TxOut>>,
     /// Relay messages already claimed: (source chain, outpoint).
-    pub relay_consumed: BTreeSet<(ChainId, OutPoint)>,
+    pub relay_consumed: Set<(ChainId, OutPoint)>,
     /// Unclaimed staking rewards per address.
-    pub rewards: BTreeMap<Address, u64>,
+    pub rewards: Map<Address, u64>,
     /// Number of reward claims made per address (replay protection).
-    pub claim_nonces: BTreeMap<Address, u64>,
+    pub claim_nonces: Map<Address, u64>,
     /// Total native tokens issued as rewards.
     pub minted: u64,
     pub feistel: FeistelState,
     /// Recent Feistel receipts by txid. Derived data, not part of the state root.
-    pub receipts: BTreeMap<Hash, Receipt>,
+    pub receipts: Map<Hash, Receipt>,
 }
 
 pub struct GenesisValidator {
@@ -793,7 +801,7 @@ impl Ledger {
             .collect()
     }
 
-    fn utxos(&self, chain: ChainId) -> &BTreeMap<OutPoint, TxOut> {
+    fn utxos(&self, chain: ChainId) -> &Map<OutPoint, TxOut> {
         match chain {
             ChainId::Kerckhoffs => &self.kerckhoffs_utxos,
             ChainId::Atbash => &self.atbash_utxos,
@@ -803,7 +811,7 @@ impl Ledger {
             ChainId::Playfair => &self.playfair_utxos,
         }
     }
-    fn utxos_mut(&mut self, chain: ChainId) -> &mut BTreeMap<OutPoint, TxOut> {
+    fn utxos_mut(&mut self, chain: ChainId) -> &mut Map<OutPoint, TxOut> {
         match chain {
             ChainId::Kerckhoffs => &mut self.kerckhoffs_utxos,
             ChainId::Hamming => &mut self.hamming_utxos,
@@ -897,7 +905,7 @@ impl Ledger {
                         .find(|r| r.msg.outpoint() == inp.prev)
                         .ok_or("relay input without a matching proof")?;
                     self.verify_relay(chain, ri)?;
-                    if !self.relay_consumed.insert((ri.msg.src, inp.prev)) {
+                    if self.relay_consumed.insert((ri.msg.src, inp.prev)).is_some() {
                         return Err("relay message already claimed (double-spend)".into());
                     }
                     Some(ri.msg.out.clone())
@@ -1041,7 +1049,9 @@ impl Ledger {
         self.burned += fee;
         let receipt = Receipt { fee, ..receipt };
         if self.receipts.len() >= 10_000 {
-            self.receipts.pop_first();
+            if let Some(k) = self.receipts.get_min().map(|(k, _)| *k) {
+                self.receipts.remove(&k);
+            }
         }
         self.receipts.insert(id, receipt.clone());
         Ok(receipt)
@@ -1129,7 +1139,7 @@ impl Ledger {
                 let m = &proof.msg;
                 let cp = self.counterparties.get(&m.src_network).ok_or("unknown source network")?;
                 playfair::check_proof(cp, &self.network_id, proof)?;
-                if !self.bridge_received.insert((m.src_network, m.hash())) {
+                if self.bridge_received.insert((m.src_network, m.hash())).is_some() {
                     return Err("bridge message already received (double-spend)".into());
                 }
                 let asset = if m.origin == self.network_id {
@@ -1540,7 +1550,7 @@ impl Ledger {
     ///
     /// Invariant: `native_held() + burned == genesis supply + minted`.
     pub fn native_held(&self) -> u128 {
-        let native = |m: &BTreeMap<OutPoint, TxOut>| -> u128 {
+        let native = |m: &Map<OutPoint, TxOut>| -> u128 {
             m.values().filter(|o| o.asset == NATIVE).map(|o| o.amount as u128).sum()
         };
         native(&self.atbash_utxos)

@@ -23,7 +23,7 @@ by a third party.
 | D1 | ~~No per-peer rate limits~~ **Partly fixed.** Each connection has message (500/s, burst 2,000) and byte (16 MiB/s, burst 64 MiB) budgets; a peer exceeding them is disconnected and banned for 60 s. Remaining: bans are per identity, so an attacker can rotate keys (bounded by D2's per-IP handshake limit); budgets are not weighted by message cost (a vote costs an ML-DSA verification). | ~~Medium~~ Low |
 | D2 | ~~Handshake cost unbounded~~ **Partly fixed.** At most 32 inbound handshakes run at once, and each IP may start 4 per second (burst 16); excess connections are dropped before any cryptography. Remaining: a distributed attacker with many IPs can still keep the 32 slots busy. | ~~Medium~~ Low |
 | D3 | ~~RPC unlimited~~ **Partly fixed.** Per-IP budget of 50 requests/s (burst 100); contract queries, scans and submissions cost 10, shard fetches 2; excess requests get HTTP 429 (the wallet backs off and retries). Read-only queries are capped at 2M fuel. Remaining: RPC is still unauthenticated and scans are O(blocks); keep it on trusted interfaces. | ~~Medium~~ Low |
-| D4 | **O(state) per transaction.** Atomic transaction application clones the ledger for each transaction (mempool, proposer, RPC submission). Throughput degrades as state grows. | Medium |
+| D4 | ~~O(state) per transaction~~ **Fixed.** Growing state (UTXO sets, atomic memory, consumed-message sets, rewards, Feistel accounts and contract storage) uses persistent copy-on-write maps (`imbl`), so the scratch copy per transaction is O(1). Measured per-payment cost at 500,000 UTXOs: 35 ms → 0.14 ms; it no longer grows with state size (`examples/state_bench.rs`). | ~~Medium~~ Fixed |
 | D5 | **Discovery poisoning.** Peers can fill the 1,000-entry known-peer table with bogus addresses (dial attempts are bounded but there is no scoring or eviction). Eclipse resistance is not designed in. | Medium |
 | D6 | **Low fees.** Fees are flat and tiny (no fee market or congestion pricing); spam is cheap. | Medium |
 
@@ -46,7 +46,7 @@ by a third party.
 |---|---|---|
 | F1 | **Fuel prices are not calibrated.** Host-call and storage costs are rough estimates; some operations may be under-priced relative to their real CPU and memory cost. | Medium |
 | F2 | **Each call recompiles the module.** Compilation cost is not charged as fuel beyond the deployment fee. | Medium |
-| F3 | **State is cloned per transaction** (see D4). | Medium |
+| F3 | ~~State cloned per transaction~~ **Fixed** with D4; contract code is shared (`Arc`) so copying a contract record does not copy its code. | ~~Medium~~ Fixed |
 | F4 | **No cross-contract calls, upgrades or contract destruction.** Feature gaps rather than bugs. | Low |
 
 ## Economics

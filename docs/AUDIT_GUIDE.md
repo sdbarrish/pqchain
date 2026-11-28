@@ -53,7 +53,7 @@ About 7,600 lines of Rust in `src/`, no `unsafe` (`#![forbid(unsafe_code)]`). Ou
 ## How to verify our claims
 
 ```bash
-cargo test --release                                  # 47 tests: protocol, attacks, every chain
+cargo test --release                                  # 54 tests: protocol, attacks, every chain
 scripts/local-testnet.sh                              # 6 live nodes, full scenario, state agreement
 scripts/bridge-testnet.sh                             # two live networks bridged end to end
 
@@ -87,3 +87,23 @@ generated contracts. Two bugs found and fixed (see `KNOWN_ISSUES.md`).
 - Is per-counterparty escrow sufficient containment for bridge compromise, or is a rate limit needed?
 - Are fuel prices adequate to prevent cheap resource exhaustion? (F1, F2)
 - Is the hybrid handshake transcript complete (every negotiated value bound before keys are used)?
+
+## Performance note: state-size scaling
+
+`cargo run --release --example state_bench` applies payments to ledgers of different sizes.
+
+Before persistent maps:
+```
+UTXOs   per tx (apply)       ledger clone
+     10000        384.391µs          212.679µs
+    100000       2.915969ms         1.797093ms
+    500000      35.026394ms        24.061543ms
+```
+After:
+```
+UTXOs   per tx (apply)       ledger clone
+     10000        156.936µs             4.46µs
+    100000        146.741µs            3.824µs
+    500000        139.982µs            3.812µs
+```
+

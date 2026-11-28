@@ -47,7 +47,7 @@ fn busy_ledger() -> Ledger {
     storage.insert(b"count".to_vec(), 7u64.to_le_bytes().to_vec());
     l.feistel.contracts.insert(
         Address([5; 32]),
-        pqchain::feistel::Contract { code: vec![0, 97, 115, 109], code_hash: [6; 32], creator: alice.address(), storage },
+        pqchain::feistel::Contract { code: std::sync::Arc::new(vec![0, 97, 115, 109]), code_hash: [6; 32], creator: alice.address(), storage: storage.into_iter().collect() },
     );
     assert!(l.minted > 0 && !l.atomic.is_empty() && !l.zones.is_empty());
     l

@@ -19,7 +19,6 @@
 //! results); an optional `init` runs at deployment.
 
 use crate::crypto::*;
-use std::collections::BTreeMap;
 use wasmi::{Caller, Config, Engine, Extern, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 pub const BASE_FEE: u64 = 1;
@@ -41,18 +40,19 @@ const MAX_TABLE_ELEMENTS: usize = 10_000;
 
 #[derive(Clone, Debug)]
 pub struct Contract {
-    pub code: Vec<u8>,
+    /// Shared, so copying a contract record does not copy its code.
+    pub code: std::sync::Arc<Vec<u8>>,
     pub code_hash: Hash,
     pub creator: Address,
-    pub storage: BTreeMap<Vec<u8>, Vec<u8>>,
+    pub storage: crate::ledger::Map<Vec<u8>, Vec<u8>>,
 }
 
 /// Feistel Chain state (part of the replicated ledger).
 #[derive(Clone, Debug, Default)]
 pub struct FeistelState {
-    pub balances: BTreeMap<Address, u64>,
-    pub nonces: BTreeMap<Address, u64>,
-    pub contracts: BTreeMap<Address, Contract>,
+    pub balances: crate::ledger::Map<Address, u64>,
+    pub nonces: crate::ledger::Map<Address, u64>,
+    pub contracts: crate::ledger::Map<Address, Contract>,
 }
 
 impl FeistelState {
@@ -183,7 +183,7 @@ struct Host {
     input: Vec<u8>,
     output: Vec<u8>,
     logs: Vec<Vec<u8>>,
-    storage: BTreeMap<Vec<u8>, Vec<u8>>,
+    storage: crate::ledger::Map<Vec<u8>, Vec<u8>>,
     transfers: Vec<(Address, u64)>,
     limits: StoreLimits,
 }
@@ -304,7 +304,7 @@ fn run(
 ) -> Result<(Vec<u8>, Vec<Vec<u8>>, u64), (String, u64)> {
     let c = st.contracts.get(&contract).ok_or(("no contract at this address".to_string(), 0))?;
     let engine = engine();
-    let module = Module::new(&engine, &c.code).map_err(|e| (format!("invalid module: {e}"), 0))?;
+    let module = Module::new(&engine, c.code.as_slice()).map_err(|e| (format!("invalid module: {e}"), 0))?;
     let host = Host {
         caller,
         contract,
@@ -381,7 +381,7 @@ pub(crate) fn execute(
             let addr = contract_address(&sender, tx.nonce);
             st.contracts.insert(
                 addr,
-                Contract { code: code.clone(), code_hash: sha3_256(code), creator: sender, storage: BTreeMap::new() },
+                Contract { code: std::sync::Arc::new(code.clone()), code_hash: sha3_256(code), creator: sender, storage: crate::ledger::Map::new() },
             );
             let has_init = Module::new(&engine(), code)
                 .map(|m| m.exports().any(|e| e.name() == "init"))

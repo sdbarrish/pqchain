@@ -52,6 +52,15 @@ pub fn block_reward(minted: u64) -> u64 {
 }
 /// Commission a validator keeps from its delegators' share (basis points).
 pub const DELEGATION_FEE_BPS: u64 = 1_000; // 10%
+/// Share of each block reward paid to the block's proposer (the "winner");
+/// the rest goes to the pool of validators who signed its certificate.
+pub const PROPOSER_SHARE_BPS: u64 = 2_500; // 1/4
+
+/// Split a block reward into (winner part, pool part).
+pub fn split_block_reward(reward: u64) -> (u64, u64) {
+    let winner = reward * PROPOSER_SHARE_BPS / 10_000;
+    (winner, reward - winner)
+}
 
 /// Persistent (copy-on-write) ordered map and set. Cloning is O(1) and an
 /// update copies only the touched path, so scratch copies of the ledger (one
@@ -719,6 +728,9 @@ pub struct Ledger {
     pub claim_nonces: Map<Address, u64>,
     /// Total native tokens issued as rewards.
     pub minted: u64,
+    /// Proposer of the latest block on each chain (the next block pays it the
+    /// winner's share of that block's reward).
+    pub last_proposer: BTreeMap<ChainId, Address>,
     pub feistel: FeistelState,
     /// Recent Feistel receipts by txid. Derived data, not part of the state root.
     pub receipts: Map<Hash, Receipt>,
@@ -1409,20 +1421,30 @@ impl Ledger {
     /// issued. Each paid share is split between the validator (own stake +
     /// commission, to its withdrawal address) and its delegators. Rounding dust
     /// is not issued.
-    fn distribute_rewards(&mut self, chain: ChainId, anchor: u64, signers: &BTreeSet<Address>) {
+    fn distribute_rewards(&mut self, chain: ChainId, anchor: u64, signers: &BTreeSet<Address>, winner: Option<Address>) {
         let Some(set) = self.chain_validators(chain, anchor) else { return };
         let active: Vec<&Validator> = set.values().filter(|v| v.weight() > 0).collect();
-        let reward = block_reward(self.minted);
-        let shares = reward_shares(reward, &active.iter().map(|v| v.weight()).collect::<Vec<_>>());
+        let (winner_part, pool) = split_block_reward(block_reward(self.minted));
+        let shares = reward_shares(pool, &active.iter().map(|v| v.weight()).collect::<Vec<_>>());
         let mut credits: Vec<(Address, u64)> = Vec::new();
-        for (v, share) in active.into_iter().zip(shares).filter(|(v, _)| signers.contains(&v.node_id)) {
+        // Pay a validator's amount to itself and its delegators (commission split).
+        let pay = |v: &Validator, amount: u128, credits: &mut Vec<(Address, u64)>| {
             let ds: Vec<&Delegation> = self.delegations.iter().filter(|d| d.node == v.node_id).collect();
             let stakes: Vec<u64> = ds.iter().map(|d| d.stake).collect();
-            let (mine, parts) = split_validator_reward(share, v.stake.min(v.weight()), v.weight(), &stakes);
+            let (mine, parts) = split_validator_reward(amount, v.stake.min(v.weight()), v.weight(), &stakes);
             credits.push((v.withdrawal, mine as u64));
             for (d, amt) in ds.into_iter().zip(parts) {
                 credits.push((d.reward, amt as u64));
             }
+        };
+        // Pool (3/4): by stake, signers only; absent validators' shares are not issued.
+        for (v, share) in active.iter().zip(shares).filter(|(v, _)| signers.contains(&v.node_id)) {
+            pay(v, share, &mut credits);
+        }
+        // Winner (1/4): the block's proposer, if still an active, unslashed validator.
+        let not_slashed = |a: &Address| self.validators.get(a).is_some_and(|v| !v.slashed);
+        if let Some(w) = winner.and_then(|w| active.iter().find(|v| v.node_id == w)).filter(|v| not_slashed(&v.node_id)) {
+            pay(w, winner_part as u128, &mut credits);
         }
         for (a, amt) in credits.into_iter().filter(|(_, a)| *a > 0) {
             *self.rewards.entry(a).or_default() += amt;
@@ -1579,8 +1601,10 @@ impl Ledger {
         // Rewards for the *previous* block, paid to the signers of its certificate.
         if let Some(cert) = &b.last_cert {
             let signers: BTreeSet<Address> = cert.votes.iter().map(|(a, _)| *a).collect();
-            self.distribute_rewards(h.chain, prev_anchor, &signers);
+            let winner = self.last_proposer.get(&h.chain).copied();
+            self.distribute_rewards(h.chain, prev_anchor, &signers, winner);
         }
+        self.last_proposer.insert(h.chain, h.proposer);
         self.tips.insert(h.chain, (h.height, h.hash()));
         self.anchors.insert(h.chain, h.anchor);
         if h.chain == ChainId::Kerckhoffs {
@@ -1671,6 +1695,9 @@ impl Ledger {
             e.u64(c.code()).u64(*h).bytes(hash).u64(self.anchors.get(c).copied().unwrap_or(0));
         }
         e.u64(self.burned).u64(self.minted);
+        for (c, p) in &self.last_proposer {
+            e.u64(c.code()).bytes(&p.0);
+        }
         self.feistel.encode(&mut e);
         for (a, r) in &self.rewards {
             e.bytes(&a.0).u64(*r);

@@ -191,6 +191,11 @@ pub fn encode(l: &Ledger, records: u64) -> Vec<u8> {
     }
     put_amounts(&mut w, &l.rewards);
     put_amounts(&mut w, &l.claim_nonces);
+    w.u64(l.last_proposer.len() as u64);
+    for (c, p) in &l.last_proposer {
+        c.put(&mut w);
+        p.put(&mut w);
+    }
     put_amounts(&mut w, &l.feistel.balances);
     put_amounts(&mut w, &l.feistel.nonces);
     w.u64(l.feistel.contracts.len() as u64);
@@ -274,6 +279,11 @@ pub fn decode(b: &[u8]) -> DecodeResult<(Ledger, u64)> {
     }
     l.rewards = get_amounts(&mut r)?;
     l.claim_nonces = get_amounts(&mut r)?;
+    let mut prev = None;
+    for _ in 0..count(&mut r)? {
+        let c = ordered(&mut prev, ChainId::get(&mut r)?)?;
+        l.last_proposer.insert(c, Address::get(&mut r)?);
+    }
     let mut f = FeistelState { balances: get_amounts(&mut r)?, nonces: get_amounts(&mut r)?, ..Default::default() };
     let mut prev = None;
     for _ in 0..count(&mut r)? {

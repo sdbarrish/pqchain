@@ -284,11 +284,40 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, String> {
     Ok(l)
 }
 
-fn engine() -> Engine {
-    let mut cfg = Config::default();
-    cfg.consume_fuel(true);
-    cfg.floats(false); // floating point is a determinism hazard; contracts may not use it
-    Engine::new(&cfg)
+fn engine() -> &'static Engine {
+    static ENGINE: std::sync::LazyLock<Engine> = std::sync::LazyLock::new(|| {
+        let mut cfg = Config::default();
+        cfg.consume_fuel(true);
+        cfg.floats(false); // floating point is a determinism hazard; contracts may not use it
+        // Translate everything when the module is compiled. Wasmi's default
+        // (lazy translation) charges translation work as fuel on a function's
+        // first call, so with a module cache the same call would cost
+        // different fuel on different nodes: a consensus failure (found by
+        // the `wasm` fuzzer).
+        cfg.compilation_mode(wasmi::CompilationMode::Eager);
+        Engine::new(&cfg)
+    });
+    &ENGINE
+}
+
+/// Compiled modules keyed by code hash. Compilation does not consume fuel and
+/// the cache is not consensus state, so results are identical with or without
+/// it; it only removes recompilation from every call (F2).
+const MODULE_CACHE_SIZE: usize = 256;
+
+fn compiled(code_hash: &Hash, code: &[u8]) -> Result<Module, String> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<Hash, Module>>> =
+        std::sync::LazyLock::new(Default::default);
+    if let Some(m) = CACHE.lock().unwrap().get(code_hash) {
+        return Ok(m.clone());
+    }
+    let m = Module::new(engine(), code).map_err(|e| format!("invalid module: {e}"))?;
+    let mut c = CACHE.lock().unwrap();
+    if c.len() >= MODULE_CACHE_SIZE {
+        c.clear(); // simple bound; recompiling on a miss is always correct
+    }
+    c.insert(*code_hash, m.clone());
+    Ok(m)
 }
 
 /// Run `method` of `contract` against `st`. On success the contract's storage,
@@ -304,7 +333,7 @@ fn run(
 ) -> Result<(Vec<u8>, Vec<Vec<u8>>, u64), (String, u64)> {
     let c = st.contracts.get(&contract).ok_or(("no contract at this address".to_string(), 0))?;
     let engine = engine();
-    let module = Module::new(&engine, c.code.as_slice()).map_err(|e| (format!("invalid module: {e}"), 0))?;
+    let module = compiled(&c.code_hash, c.code.as_slice()).map_err(|e| (e, 0))?;
     let host = Host {
         caller,
         contract,
@@ -324,11 +353,11 @@ fn run(
             .trap_on_grow_failure(true)
             .build(),
     };
-    let mut store = Store::new(&engine, host);
+    let mut store = Store::new(engine, host);
     store.limiter(|h| &mut h.limits);
     store.set_fuel(fuel).map_err(|e| (e.to_string(), 0))?;
     let used = |s: &Store<Host>| fuel - s.get_fuel().unwrap_or(0);
-    let linker = linker(&engine).map_err(|e| (e, 0))?;
+    let linker = linker(engine).map_err(|e| (e, 0))?;
     let instance = linker
         .instantiate_and_start(&mut store, &module)
         .map_err(|e| (format!("instantiation failed: {e}"), used(&store)))?;
@@ -377,15 +406,13 @@ pub(crate) fn execute(
             if deploy_fuel > tx.max_fuel {
                 return Err(("out of fuel (deployment)".into(), tx.max_fuel));
             }
-            Module::new(&engine(), code).map_err(|e| (format!("invalid module: {e}"), deploy_fuel))?;
+            let module = compiled(&sha3_256(code), code).map_err(|e| (e, deploy_fuel))?;
             let addr = contract_address(&sender, tx.nonce);
             st.contracts.insert(
                 addr,
                 Contract { code: std::sync::Arc::new(code.clone()), code_hash: sha3_256(code), creator: sender, storage: crate::ledger::Map::new() },
             );
-            let has_init = Module::new(&engine(), code)
-                .map(|m| m.exports().any(|e| e.name() == "init"))
-                .unwrap_or(false);
+            let has_init = module.exports().any(|e| e.name() == "init");
             if has_init {
                 let (out, logs, f) = run(st, addr, "init", Vec::new(), sender, 0, tx.max_fuel - deploy_fuel)
                     .map_err(|(e, f)| (e, deploy_fuel + f))?;

@@ -100,8 +100,10 @@ fn infinite_loops_run_out_of_fuel() {
     let c = n.send(true, 5_000_000, Action::Deploy { code: spin }).unwrap().contract.unwrap();
     let r = n.send(true, 300_000, Action::Call { contract: c, method: "spin".into(), input: vec![], value: 0 }).unwrap();
     assert!(!r.ok);
-    assert_eq!(r.fuel_used, 300_000);
-    assert_eq!(r.fee, BASE_FEE + 300_000 / FUEL_PER_FEE_UNIT);
+    // Out of fuel: the budget is exhausted (the last instruction may cost more
+    // than the few units left), and the fee matches the fuel actually used.
+    assert!(r.fuel_used <= 300_000 && r.fuel_used > 299_000, "{}", r.fuel_used);
+    assert_eq!(r.fee, fee_for_fuel(r.fuel_used));
 }
 
 #[test]
@@ -153,4 +155,16 @@ fn memory_growth_is_capped() {
     let c = n.send(true, 5_000_000, Action::Deploy { code: big }).unwrap().contract.unwrap();
     let r = n.send(true, 1_000_000, Action::Call { contract: c, method: "f".into(), input: vec![], value: 0 }).unwrap();
     assert!(!r.ok && r.error.unwrap_or_default().contains("instantiation"));
+}
+
+/// Regression (found by the `wasm` fuzzer): identical calls must cost
+/// identical fuel whether or not the node has already compiled the contract.
+#[test]
+fn fuel_does_not_depend_on_compilation_cache() {
+    let mut n = net();
+    let c = n.send(true, 5_000_000, Action::Deploy { code: wasm("counter.wat") }).unwrap().contract.unwrap();
+    let fuel: Vec<u64> = (0..3)
+        .map(|_| n.send(true, 200_000, Action::Call { contract: c, method: "get".into(), input: vec![], value: 0 }).unwrap().fuel_used)
+        .collect();
+    assert!(fuel.iter().all(|f| *f == fuel[0]), "fuel per identical call varies: {fuel:?}");
 }

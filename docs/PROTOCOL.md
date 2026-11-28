@@ -102,7 +102,7 @@ Transaction: sender public key (ML-DSA or SLH-DSA), nonce, `max_fuel ≤ 50,000,
   `1 + ⌈fuel_used / 10,000⌉` is charged and burned.
 - Contract address: `H("pqchain/feistel/contract", creator, nonce)`. Deployment costs 50 fuel per code
   byte plus `init` execution if exported.
-- Execution: `wasmi` with fuel metering, floating point disabled, at most 16 MiB linear memory, 1 memory,
+- Execution: `wasmi` with fuel metering, eager translation (fuel never includes compilation work), floating point disabled, at most 16 MiB linear memory, 1 memory,
   1 table (≤ 10,000 elements), 1 instance. Host API and limits are in `src/feistel.rs`. Cross-contract
   calls are not supported.
 

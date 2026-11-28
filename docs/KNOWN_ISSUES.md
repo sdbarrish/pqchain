@@ -45,7 +45,7 @@ by a third party.
 | # | Issue | Severity |
 |---|---|---|
 | F1 | **Fuel prices are not calibrated.** Host-call and storage costs are rough estimates; some operations may be under-priced relative to their real CPU and memory cost. | Medium |
-| F2 | **Each call recompiles the module.** Compilation cost is not charged as fuel beyond the deployment fee. | Medium |
+| F2 | ~~Each call recompiles the module~~ **Fixed.** One shared engine and a bounded cache of compiled modules keyed by code hash; modules are translated eagerly so fuel never depends on the cache. A call to a 62 KB contract fell from 1.14 ms to 0.14 ms (`examples/feistel_bench.rs`). | ~~Medium~~ Fixed |
 | F3 | ~~State cloned per transaction~~ **Fixed** with D4; contract code is shared (`Arc`) so copying a contract record does not copy its code. | ~~Medium~~ Fixed |
 | F4 | **No cross-contract calls, upgrades or contract destruction.** Feature gaps rather than bugs. | Low |
 
@@ -75,5 +75,6 @@ by a third party.
 | Contracts could grow memory toward 4 GiB | review during audit preparation | 16 MiB memory cap and instance limits; regression test |
 | Validator weight could overflow on extreme values | Kani review | Saturating addition |
 | Blocks proposed before peers connected were never delivered, stalling the chain (intermittent) | two-network script, after raising alpha | New peers receive pending candidates and mempool; candidates re-announced every second |
+| Contract fuel depended on whether a node had compiled the module before (lazy translation charged as fuel), introduced by the module cache before release | `wasm` fuzzer (determinism check) | Eager translation; regression input in `fuzz/regressions/wasm`; unit test |
 | Block validity depended on each node's Kerckhoffs progress (proposer slashed "now"), so honest nodes could disagree | review of C3 | Validity uses only the anchor's set; stale/inactive proposers handled by voting policy; regression test |
 | Consensus setting `alpha = 12` of 20 allowed a 20% adversary to split honest validators | `examples/consensus_analysis.rs` | Defaults `alpha = 14, beta = 20`; `alpha >= 0.7 k` enforced; regression test |

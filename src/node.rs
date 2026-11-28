@@ -49,7 +49,6 @@ pub const HANDSHAKE_RATE_PER_IP: (f64, f64) = (4.0, 16.0);
 
 /// Write a ledger snapshot every this many log records.
 pub const SNAPSHOT_EVERY: u64 = 20;
-const MAX_KNOWN_PEERS: usize = 1_000;
 const DISCOVERY_EVERY: Duration = Duration::from_secs(2);
 
 /// Sampled-quorum parameters stored in the genesis file (part of the network id).
@@ -639,7 +638,8 @@ pub struct Engine {
     /// Address this node advertises for inbound connections.
     pub listen: String,
     /// Discovered peers: node id -> dialable address.
-    pub known: BTreeMap<Address, String>,
+    /// Known peer addresses (poisoning-resistant; see `discovery`).
+    pub book: crate::discovery::PeerBook,
     /// Peers refused until the given time (exceeded their rate budget).
     pub banned: BTreeMap<Address, Instant>,
     last_status: Instant,
@@ -650,6 +650,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(name: String, key: Keypair, genesis: Ledger, store: Store, records: Vec<Record>) -> Result<Self, String> {
         let now = Instant::now();
+        let me = key.address();
         let mut e = Engine {
             name,
             me: key.address(),
@@ -674,7 +675,7 @@ impl Engine {
             proposed: BTreeSet::new(),
             peers: BTreeMap::new(),
             listen: String::new(),
-            known: BTreeMap::new(),
+            book: crate::discovery::PeerBook::new(me),
             banned: BTreeMap::new(),
             last_status: now,
             last_sync_req: BTreeMap::new(),
@@ -774,15 +775,8 @@ impl Engine {
     }
 
     fn peers_msg(&self) -> Msg {
-        Msg::Peers(self.known.iter().take(64).map(|(a, l)| (*a, l.clone())).collect())
-    }
-
-    fn learn_peer(&mut self, id: Address, addr: String) -> bool {
-        let valid = addr.parse::<std::net::SocketAddr>().is_ok_and(|s| s.port() != 0);
-        if id == self.me || !valid || (self.known.len() >= MAX_KNOWN_PEERS && !self.known.contains_key(&id)) {
-            return false;
-        }
-        self.known.insert(id, addr.clone()) != Some(addr)
+        // Only addresses we can vouch for; hearsay is never forwarded.
+        Msg::Peers(self.book.shareable())
     }
 
     /// Known peers worth dialing: not connected, not ourselves, within MAX_PEERS.
@@ -799,12 +793,7 @@ impl Engine {
 
     pub fn dial_candidates(&self) -> Vec<(Address, String)> {
         let room = MAX_PEERS.saturating_sub(self.peers.len());
-        self.known
-            .iter()
-            .filter(|(a, _)| !self.peers.contains_key(*a) && **a != self.me && !self.is_banned(a))
-            .take(room)
-            .map(|(a, l)| (*a, l.clone()))
-            .collect()
+        self.book.candidates(room, Instant::now(), |a| self.peers.contains_key(a) || self.is_banned(a))
     }
 
     fn status_msg(&self) -> Msg {
@@ -1278,15 +1267,15 @@ impl Engine {
             Msg::GetBlocks { chain, from: start } => self.on_get_blocks(from, chain, start),
             Msg::Blocks(list) => self.on_blocks(list),
             Msg::Hello { listen } => {
-                if self.learn_peer(from, listen) {
-                    // Tell everyone else about the newcomer.
-                    let m = Msg::Peers(vec![(from, self.known[&from].clone())]);
+                if self.book.hello(from, listen.clone()) {
+                    // Tell everyone else about the newcomer (its own, authenticated claim).
+                    let m = Msg::Peers(vec![(from, listen)]);
                     self.broadcast(&m, Some(from));
                 }
             }
             Msg::Peers(list) => {
-                for (id, addr) in list.into_iter().take(64) {
-                    self.learn_peer(id, addr);
+                for (id, addr) in list.into_iter().take(crate::discovery::SHARE_LIMIT) {
+                    self.book.gossip(from, id, addr);
                 }
             }
             Msg::WantBlock { chain, height, hash } => {
@@ -1663,12 +1652,21 @@ pub async fn run(config_path: &Path) -> Result<(), String> {
                     }
                     let (engine, key, dialing) = (engine.clone(), key.clone(), dialing.clone());
                     tokio::spawn(async move {
+                        let mut session = None;
                         if let Ok(Ok(s)) = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&addr)).await {
                             let _ = s.set_nodelay(true);
                             let hs = transport::connect(s, &key, &network_id, Some(id));
                             if let Ok(Ok(sess)) = tokio::time::timeout(Duration::from_secs(10), hs).await {
+                                session = Some(sess);
+                            }
+                        }
+                        // Feed the outcome back: failures back off and eventually evict.
+                        match session {
+                            Some(sess) => {
+                                engine.lock().unwrap().book.dial_succeeded(id, &addr);
                                 run_session(engine, sess).await;
                             }
+                            None => engine.lock().unwrap().book.dial_failed(id, Instant::now()),
                         }
                         dialing.lock().unwrap().remove(&id);
                     });

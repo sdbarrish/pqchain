@@ -102,6 +102,7 @@ compromise of dependencies (mitigated only by `Cargo.lock` pinning); social engi
 | Malformed messages crash nodes | Bounded, strict decoders; fuzzed (> 30 million inputs) |
 | Oversized frames | 16 MiB frame and 16 KiB handshake limits |
 | Impersonating a peer | ML-DSA mutual authentication over the transcript; identities pinned for discovered peers |
+| Discovery poisoning | Gossip cannot redirect known peers; per-informant quota; eviction of hearsay and of unreachable entries; salted dial order; only vouched-for addresses re-shared (see `KNOWN_ISSUES.md` D5 for what remains) |
 | Crash corrupts storage | Checksummed, fsync'd log; torn tail truncated; atomic snapshot writes |
 
 ## 5. Explicit non-goals (current version)

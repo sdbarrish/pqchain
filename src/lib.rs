@@ -11,6 +11,7 @@
 pub mod codec;
 pub mod consensus;
 pub mod crypto;
+pub mod discovery;
 pub mod feistel;
 pub mod hamming;
 pub mod ledger;

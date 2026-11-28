@@ -213,8 +213,13 @@ at most once (keyed by source chain and outpoint). The Kerckhoffs Chain never ex
   `SHA3(transcript | X25519 ss | ML-KEM ss)` per direction; `I → R (encrypted): I key | sig_I(transcript)`.
 - Frames: u32 length + ChaCha20-Poly1305 ciphertext; nonce = 64-bit per-direction counter.
 - Network id = `H("pqchain/network-id", name, genesis state root)`. Peers on other networks are refused.
-- Discovery: `Hello{listen}`, `Peers[(id, addr)]` (≤ 64 per message, ≤ 1,000 known). Dialed peers'
-  identities are pinned.
+- Discovery (`src/discovery.rs`): `Hello{listen}`, `Peers[(id, addr)]` (≤ 64 per message, ≤ 1,000 known).
+  Dialed peers' identities are pinned. A known peer's address changes only by its own `Hello` or a
+  successful dial, never by gossip. One informant may account for at most 32 unverified entries; a full
+  table evicts unverified hearsay (largest informant first, never verified or self-announced peers).
+  Failed dials back off exponentially (2 s × 2^n, ≤ 10 min); unverified entries are dropped after 3
+  failures, verified after 10. Dial order is verified first, then a per-node salted hash (addresses
+  cannot be ground to the front). `Peers` replies carry only verified or self-announced entries.
 - Rate limits: per connection 500 messages/s (burst 2,000) and 16 MiB/s (burst 64 MiB), exceeding them
   bans the identity for 60 s; ≤ 32 concurrent inbound handshakes and 4 per IP per second (burst 16).
   RPC: 50 requests/s per IP (burst 100), heavy endpoints cost 10, read-only queries ≤ 2M fuel.

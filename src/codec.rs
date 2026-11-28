@@ -350,6 +350,7 @@ impl Wire for BlockHeader {
         w.u64(self.anchor);
         w.fixed(&self.msg_root);
         w.fixed(&self.set_root);
+        w.fixed(&self.last_cert_hash);
     }
     fn get(r: &mut Reader) -> DecodeResult<Self> {
         Ok(BlockHeader {
@@ -363,6 +364,7 @@ impl Wire for BlockHeader {
             anchor: r.u64()?,
             msg_root: r.hash()?,
             set_root: r.hash()?,
+            last_cert_hash: r.hash()?,
         })
     }
 }
@@ -484,6 +486,13 @@ impl Wire for Block {
                 w.list(t);
             }
         }
+        match &self.last_cert {
+            None => w.u8(0),
+            Some(c) => {
+                w.u8(1);
+                c.put(w);
+            }
+        }
     }
     fn get(r: &mut Reader) -> DecodeResult<Self> {
         let signed = SignedHeader::get(r)?;
@@ -495,7 +504,12 @@ impl Wire for Block {
             4 => Body::Playfair(r.list()?),
             _ => return Err("unknown body".into()),
         };
-        Ok(Block { signed, body })
+        let last_cert = match r.u8()? {
+            0 => None,
+            1 => Some(FinalityCert::get(r)?),
+            _ => return Err("bad certificate flag".into()),
+        };
+        Ok(Block { signed, body, last_cert })
     }
 }
 

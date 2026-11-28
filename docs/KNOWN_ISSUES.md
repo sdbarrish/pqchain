@@ -53,8 +53,8 @@ by a third party.
 
 | # | Issue | Severity |
 |---|---|---|
-| E1 | **Unbounded issuance.** 1,000 tokens per block on every chain with no cap or decay; issuance scales with block count, so transaction spam increases inflation. | Medium |
-| E2 | **No uptime requirement.** Offline validators keep earning rewards. | Medium |
+| E1 | ~~Unbounded issuance~~ **Fixed.** Total issuance is capped at 20,000,000 with the per-block reward halving each time half of the remainder is issued. Remaining: issuance is still per block, so busier chains pay out faster (within the cap). | ~~Medium~~ Low |
+| E2 | ~~No uptime requirement~~ **Fixed.** Each block carries its parent's finality certificate; the parent's reward goes only to validators who signed it, and absent validators' shares are not issued. Remaining: a proposer may omit some signatures from the certificate it includes (it needs only > 2/3), which costs the omitted validators that block's reward; there is no bonus for including more. | ~~Medium~~ Low |
 | E3 | **Rewards are not formally verified.** Kani could not finish the 128-bit arithmetic; covered by a 200,000-case full-range test and the supply fuzzer instead. | Low |
 
 ## Keys and operations

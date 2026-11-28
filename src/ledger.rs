@@ -33,6 +33,23 @@ pub const MAX_ZONE_MEMBERS: usize = 64;
 /// New native tokens issued per accepted block (any chain), shared by that
 /// chain's validators in proportion to stake (own + delegated).
 pub const BLOCK_REWARD: u64 = 1_000;
+/// Upper bound on all tokens ever issued as rewards.
+pub const MAX_ISSUANCE: u64 = 20_000_000;
+
+/// Reward for the next block given how much has been minted so far.
+/// Era k lasts until `MAX_ISSUANCE * (1 - 2^-(k+1))` is minted and pays
+/// `BLOCK_REWARD >> k`, so issuance halves as it approaches the cap and the
+/// total can never exceed `MAX_ISSUANCE`.
+pub fn block_reward(minted: u64) -> u64 {
+    if minted >= MAX_ISSUANCE {
+        return 0;
+    }
+    let mut era = 0u32;
+    while era < 63 && minted >= MAX_ISSUANCE - (MAX_ISSUANCE >> (era + 1)) {
+        era += 1;
+    }
+    (BLOCK_REWARD >> era).min(MAX_ISSUANCE - minted)
+}
 /// Commission a validator keeps from its delegators' share (basis points).
 pub const DELEGATION_FEE_BPS: u64 = 1_000; // 10%
 
@@ -486,6 +503,10 @@ pub struct BlockHeader {
     /// (lets other networks' light clients follow validator changes).
     /// Other chains: all zeros.
     pub set_root: Hash,
+    /// Hash of the finality certificate of the previous block on this chain
+    /// carried in the block body (zeros if none). Rewards for the previous
+    /// block go only to the validators who signed that certificate.
+    pub last_cert_hash: Hash,
     /// Merkle root of the relay messages this block emits.
     pub msg_root: Hash,
 }
@@ -503,6 +524,7 @@ impl BlockHeader {
             .u64(self.anchor)
             .bytes(&self.msg_root)
             .bytes(&self.set_root)
+            .bytes(&self.last_cert_hash)
             .hash()
     }
 }
@@ -545,6 +567,17 @@ impl Body {
 pub struct Block {
     pub signed: SignedHeader,
     pub body: Body,
+    /// Finality certificate of the previous block on this chain (if the
+    /// proposer had one). Committed by `last_cert_hash`.
+    pub last_cert: Option<FinalityCert>,
+}
+
+pub fn cert_hash(c: &Option<FinalityCert>) -> Hash {
+    use crate::codec::Wire;
+    match c {
+        None => [0; 32],
+        Some(c) => Enc::new("pqchain/last-cert").bytes(&c.to_bytes()).hash(),
+    }
 }
 
 impl Block {
@@ -619,12 +652,12 @@ impl Validator {
 
 /// Per-validator shares of one block's reward, proportional to weight.
 /// Rounds down, so the sum never exceeds `BLOCK_REWARD` (proved with Kani).
-pub(crate) fn reward_shares(weights: &[u64]) -> Vec<u128> {
+pub(crate) fn reward_shares(reward: u64, weights: &[u64]) -> Vec<u128> {
     let total: u128 = weights.iter().map(|w| *w as u128).sum();
     if total == 0 {
         return vec![0; weights.len()];
     }
-    weights.iter().map(|w| BLOCK_REWARD as u128 * *w as u128 / total).collect()
+    weights.iter().map(|w| reward as u128 * *w as u128 / total).collect()
 }
 
 /// Split a validator's share between itself (own stake + commission) and its
@@ -1369,16 +1402,20 @@ impl Ledger {
         Ok(())
     }
 
-    /// Issue `BLOCK_REWARD` for a block on `chain`, split across the chain's
-    /// validators (as of `anchor`) by weight. Each validator's share is split
-    /// between its own stake (paid to its withdrawal address) and its
-    /// delegators, minus the validator's commission. Rounding dust is not issued.
-    fn distribute_rewards(&mut self, chain: ChainId, anchor: u64) {
+    /// Issue the reward for one block on `chain` (validator set as of
+    /// `anchor`). Shares are proportional to weight over *all* active
+    /// validators, but only those in `signers` (who signed the block's
+    /// finality certificate) are paid; absent validators' shares are never
+    /// issued. Each paid share is split between the validator (own stake +
+    /// commission, to its withdrawal address) and its delegators. Rounding dust
+    /// is not issued.
+    fn distribute_rewards(&mut self, chain: ChainId, anchor: u64, signers: &BTreeSet<Address>) {
         let Some(set) = self.chain_validators(chain, anchor) else { return };
         let active: Vec<&Validator> = set.values().filter(|v| v.weight() > 0).collect();
-        let shares = reward_shares(&active.iter().map(|v| v.weight()).collect::<Vec<_>>());
+        let reward = block_reward(self.minted);
+        let shares = reward_shares(reward, &active.iter().map(|v| v.weight()).collect::<Vec<_>>());
         let mut credits: Vec<(Address, u64)> = Vec::new();
-        for (v, share) in active.into_iter().zip(shares) {
+        for (v, share) in active.into_iter().zip(shares).filter(|(v, _)| signers.contains(&v.node_id)) {
             let ds: Vec<&Delegation> = self.delegations.iter().filter(|d| d.node == v.node_id).collect();
             let stakes: Vec<u64> = ds.iter().map(|d| d.stake).collect();
             let (mine, parts) = split_validator_reward(share, v.stake.min(v.weight()), v.weight(), &stakes);
@@ -1497,6 +1534,17 @@ impl Ledger {
         if header_msg_root(&self.network_id, h.chain, &b.body) != h.msg_root {
             return Err("relay message root mismatch".into());
         }
+        if cert_hash(&b.last_cert) != h.last_cert_hash {
+            return Err("last certificate does not match the header".into());
+        }
+        let prev_anchor = self.anchors.get(&h.chain).copied().unwrap_or(0);
+        if let Some(c) = &b.last_cert {
+            if c.chain != h.chain || h.height < 2 || c.height != h.height - 1 || c.block != h.parent {
+                return Err("last certificate is not for the parent block".into());
+            }
+            let set = self.chain_validators(h.chain, prev_anchor).ok_or("no validator set for the parent block")?;
+            LightClient::from_validators(&set).verify(c).map_err(|e| format!("last certificate: {e}"))?;
+        }
         match (&b.body, h.chain) {
             (Body::Atbash(txs), ChainId::Atbash | ChainId::Zone(_)) => {
                 for (i, t) in txs.iter().enumerate() {
@@ -1528,7 +1576,11 @@ impl Ledger {
             }
             _ => return Err("body does not match chain".into()),
         }
-        self.distribute_rewards(h.chain, h.anchor);
+        // Rewards for the *previous* block, paid to the signers of its certificate.
+        if let Some(cert) = &b.last_cert {
+            let signers: BTreeSet<Address> = cert.votes.iter().map(|(a, _)| *a).collect();
+            self.distribute_rewards(h.chain, prev_anchor, &signers);
+        }
         self.tips.insert(h.chain, (h.height, h.hash()));
         self.anchors.insert(h.chain, h.anchor);
         if h.chain == ChainId::Kerckhoffs {
@@ -1702,6 +1754,20 @@ pub fn bridge_messages(network_id: &Hash, body: &Body) -> Vec<BridgeMsg> {
 
 /// Build and sign a block for any chain (zones use an Atbash-style body).
 pub fn propose_on(ledger: &Ledger, key: &Keypair, chain: ChainId, body: Body, timestamp: u64, round: u32) -> Block {
+    propose_with_cert(ledger, key, chain, body, timestamp, round, None)
+}
+
+/// Like [`propose_on`], carrying the parent block's finality certificate so
+/// its signers are rewarded.
+pub fn propose_with_cert(
+    ledger: &Ledger,
+    key: &Keypair,
+    chain: ChainId,
+    body: Body,
+    timestamp: u64,
+    round: u32,
+    last_cert: Option<FinalityCert>,
+) -> Block {
     let (h, parent) = ledger.tip(chain);
     let header = BlockHeader {
         chain,
@@ -1714,9 +1780,10 @@ pub fn propose_on(ledger: &Ledger, key: &Keypair, chain: ChainId, body: Body, ti
         anchor: ledger.current_anchor(),
         msg_root: header_msg_root(&ledger.network_id, chain, &body),
         set_root: if chain == ChainId::Kerckhoffs { next_set_root(ledger, &body, h + 1) } else { [0; 32] },
+        last_cert_hash: cert_hash(&last_cert),
     };
     let sig = key.sign(ctx::BLOCK, &header.hash());
-    Block { signed: SignedHeader { header, sig }, body }
+    Block { signed: SignedHeader { header, sig }, body, last_cert }
 }
 
 #[cfg(test)]
@@ -1733,7 +1800,7 @@ mod reward_math_tests {
                 v >> (h[8] % 64) // mix of magnitudes, including huge ones
             };
             let w = [r(0), r(1), r(2)];
-            let shares = reward_shares(&w);
+            let shares = reward_shares(BLOCK_REWARD, &w);
             assert!(shares.iter().sum::<u128>() <= BLOCK_REWARD as u128);
             let (stake, delegated) = (r(3), r(4));
             let weight = stake.saturating_add(delegated);

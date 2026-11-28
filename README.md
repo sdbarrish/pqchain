@@ -51,7 +51,7 @@ Not yet supported: contract-to-contract calls, contract upgrades, an EVM compati
 
 ## Staking rewards, discovery, snapshots
 
-- **Rewards:** each accepted block issues 1,000 native tokens, split across that chain's validators by stake. Delegators are paid pro rata minus a 10% commission. Claim with `wallet claim-rewards --key <withdrawal or reward key>` (replay-protected by a nonce).
+- **Rewards:** each block's reward (starting at 1,000, halving toward a 20,000,000 total cap) is paid when the next block proves who signed its finality certificate, and only to those signers, by stake. Offline validators earn nothing. Delegators are paid pro rata minus a 10% commission. Claim with `wallet claim-rewards --key <withdrawal or reward key>` (replay-protected by a nonce).
 - **Peer discovery:** nodes announce their address and gossip known peers. A node needs one bootstrap peer; identities are pinned in the handshake.
 - **Snapshots:** every 20 log records the node writes a checksummed ledger snapshot. A restart loads it and re-executes only later records.
 

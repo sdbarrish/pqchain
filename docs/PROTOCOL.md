@@ -127,7 +127,8 @@ block). Fee: `1 + ⌈len / 256⌉`.
 
 ## 5. Blocks (`apply_block`)
 
-Header: chain, height, parent, tx_root, proposer, timestamp, round, anchor, msg_root, set_root.
+Header: chain, height, parent, tx_root, proposer, timestamp, round, anchor, msg_root, set_root,
+last_cert_hash. The block body may carry `last_cert`, the parent block's finality certificate.
 
 A block is valid iff all of:
 1. `height = tip + 1` and `parent = tip hash` for its chain; the chain is known.
@@ -140,8 +141,11 @@ A block is valid iff all of:
    messages on Playfair); for Kerckhoffs blocks `set_root` = hash of the resulting active set, otherwise
    zero.
 6. Every transaction is valid in order. Hamming blocks carry ≤ 2 MiB of blob data.
+7. `last_cert_hash` matches the carried certificate (zeros if none). A carried certificate must be for
+   the parent block (same chain, height − 1, parent hash) and hold > 2/3 of the chain's stake at the
+   parent's anchor.
 
-After the transactions: rewards are distributed (§9). On Kerckhoffs blocks, unbonded validators are
+After the transactions: the parent block's reward is paid to the signers of `last_cert` (§9). On Kerckhoffs blocks, unbonded validators are
 released and the validator set is snapshotted at that height.
 
 **Leader schedule:** `seed = H("pqchain/leader", chain, height, parent, round)`; the validator whose
@@ -192,7 +196,7 @@ at most once (keyed by source chain and outpoint). The Kerckhoffs Chain never ex
 | Item | Value |
 |---|---|
 | Fees | Atbash, Kerckhoffs, Playfair transfers: 1. Blobs: 1 + ⌈len/256⌉. Feistel: 1 + ⌈fuel/10,000⌉. Zone creation and bridge registration: 100. All fees are burned. |
-| Issuance | 1,000 per accepted block on any chain, split across that chain's validators by weight (rounded down). |
+| Issuance | Per block on any chain: `BLOCK_REWARD >> era` (1,000, then 500, 250, …), where era *k* lasts until `20,000,000 × (1 − 2^-(k+1))` has been minted; never more than `MAX_ISSUANCE = 20,000,000` in total. A block's reward is paid when the next block on its chain carries its finality certificate (`last_cert`, committed by the header's `last_cert_hash`), and only to the validators who signed it; absent validators' shares are never issued. Shares are by weight over all active validators, rounded down. |
 | Delegation | A validator's share is split by own stake : delegated stake. The validator keeps 10% of the delegators' part as commission. Delegators are paid pro rata. |
 | Invariant | `native held + burned = genesis supply + minted` (checked by the `supply` fuzzer). |
 

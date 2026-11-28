@@ -41,6 +41,8 @@ fn busy_ledger() -> Ledger {
     l.relay_consumed.insert((ChainId::Atbash, OutPoint { txid: [1; 32], index: 2 }));
     l.zone_utxos.entry(0).or_default().insert(OutPoint { txid: [2; 32], index: 0 }, TxOut::native(alice.address(), 3_999));
     l.claim_nonces.insert(alice.address(), 3);
+    l.rewards.insert(alice.address(), 77);
+    l.minted += 77;
     l.feistel.balances.insert(alice.address(), 1_234);
     l.feistel.nonces.insert(alice.address(), 9);
     let mut storage = std::collections::BTreeMap::new();

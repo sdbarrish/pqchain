@@ -28,6 +28,8 @@ pub const MAX_BLOCK_TXS: usize = 1_000;
 pub const MAX_MEMPOOL: usize = 10_000;
 pub const MAX_ORPHANS: usize = 256;
 pub const SYNC_BATCH: u64 = 32;
+/// How long a proposer waits for the parent block's certificate to form.
+pub const CERT_WAIT: Duration = Duration::from_millis(1_500);
 /// Confirmation threshold wallets and RPC report against unless asked otherwise.
 pub const DEFAULT_CONFIRMATIONS: u64 = 20;
 /// Stop dialing newly discovered peers beyond this many connections.
@@ -624,6 +626,8 @@ pub struct Engine {
     votes: BTreeMap<(ChainId, u64), Vec<(Hash, Address, Signature)>>,
     wanted: BTreeSet<Hash>,
     wait_since: BTreeMap<ChainId, Instant>,
+    /// When the latest block on each chain was accepted.
+    accepted_at: BTreeMap<ChainId, Instant>,
     proposed: BTreeSet<(ChainId, u64, u32)>,
     pub peers: BTreeMap<Address, PeerTx>,
     /// Address this node advertises for inbound connections.
@@ -659,6 +663,7 @@ impl Engine {
             votes: BTreeMap::new(),
             wanted: BTreeSet::new(),
             wait_since: BTreeMap::new(),
+            accepted_at: BTreeMap::new(),
             proposed: BTreeSet::new(),
             peers: BTreeMap::new(),
             listen: String::new(),
@@ -892,6 +897,7 @@ impl Engine {
         self.quorum.remove(&c);
         self.polls.retain(|_, p| p.chain != c);
         self.wait_since.insert(c, Instant::now());
+        self.accepted_at.insert(c, Instant::now());
         self.revalidate_mempool();
         self.log(format!(
             "accepted {} #{h} {} ({n} txs) via {how}; state {}",
@@ -1109,6 +1115,14 @@ impl Engine {
             if !self.active_in(c) || self.cands.get(&c).is_some_and(|v| !v.is_empty()) {
                 continue;
             }
+            // Carry the parent's finality certificate (its signers earn the
+            // parent's reward). Give it up to CERT_WAIT to form after acceptance.
+            let tip = self.ledger.tip(c).0;
+            let parent_cert = self.accepted.get(&(c, tip)).and_then(|(_, cert)| cert.clone());
+            let fresh = self.accepted_at.get(&c).is_some_and(|t| now - *t < CERT_WAIT);
+            if tip > 0 && parent_cert.is_none() && fresh {
+                continue;
+            }
             let txs: Vec<Tx> = self.mempool.iter().filter(|t| t.chain() == c).cloned().collect();
             if txs.is_empty() {
                 self.wait_since.insert(c, now);
@@ -1154,7 +1168,7 @@ impl Engine {
                     picked.into_iter().filter_map(|t| if let Tx::Utxo(_, t) = t { Some(t) } else { None }).collect(),
                 ),
             };
-            let b = propose_on(&self.ledger, &self.key, c, body, unix_now(), round);
+            let b = propose_with_cert(&self.ledger, &self.key, c, body, unix_now(), round, parent_cert);
             self.log(format!("proposing {} #{} {} (round {round}, {} txs)", c.name(), h + 1, short(&b.hash()), b.body.len()));
             self.add_block(b, None);
         }

@@ -179,7 +179,7 @@ fn forged_relay_proofs_are_rejected() {
     assert!(try_claim(stolen).is_err());
 
     let mut minority = proof.clone();
-    minority.cert = n.cert(&Block { signed: SignedHeader { header: proof.header.clone(), sig: Signature::empty() }, body: Body::Atbash(vec![]) }, &[0, 1]);
+    minority.cert = n.cert(&Block { signed: SignedHeader { header: proof.header.clone(), sig: Signature::empty() }, body: Body::Atbash(vec![]), last_cert: None }, &[0, 1]);
     assert!(try_claim(minority).unwrap_err().contains("certificate"));
 
     let mut outsider_votes = proof.clone();

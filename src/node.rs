@@ -438,7 +438,12 @@ pub enum Msg {
     Tx(Tx),
     Block(Block),
     Query { id: u64, chain: ChainId, height: u64 },
-    Chits { id: u64, pref: Option<Hash> },
+    /// Answer to a poll. For a height the responder has already accepted, the
+    /// answer is final and carries the responder's finality-vote signature
+    /// (`vote_msg`), making a contradicting answer or vote slashable
+    /// evidence. Preferences for undecided heights change legitimately under
+    /// Snowball, so they are not signed.
+    Chits { id: u64, pref: Option<Hash>, sig: Option<Signature> },
     Vote { chain: ChainId, height: u64, hash: Hash, voter: Address, sig: Signature },
     GetBlocks { chain: ChainId, from: u64 },
     Blocks(Vec<(Block, FinalityCert)>),
@@ -513,7 +518,7 @@ impl Wire for Msg {
                 chain.put(w);
                 w.u64(*height);
             }
-            Msg::Chits { id, pref } => {
+            Msg::Chits { id, pref, sig } => {
                 w.u8(4);
                 w.u64(*id);
                 match pref {
@@ -521,6 +526,13 @@ impl Wire for Msg {
                     Some(h) => {
                         w.u8(1);
                         w.fixed(h);
+                    }
+                }
+                match sig {
+                    None => w.u8(0),
+                    Some(s) => {
+                        w.u8(1);
+                        s.put(w);
                     }
                 }
             }
@@ -570,7 +582,12 @@ impl Wire for Msg {
                     1 => Some(r.hash()?),
                     _ => return Err("bad chits flag".into()),
                 };
-                Msg::Chits { id, pref }
+                let sig = match r.u8()? {
+                    0 => None,
+                    1 if pref.is_some() => Some(Signature::get(r)?),
+                    _ => return Err("bad chits signature flag".into()),
+                };
+                Msg::Chits { id, pref, sig }
             }
             5 => Msg::Vote {
                 chain: ChainId::get(r)?,
@@ -627,6 +644,8 @@ pub struct Engine {
     polls: BTreeMap<u64, Poll>,
     next_poll: u64,
     votes: BTreeMap<(ChainId, u64), Vec<(Hash, Address, Signature)>>,
+    /// Validators we already submitted vote-equivocation evidence for.
+    reported: BTreeSet<Address>,
     wanted: BTreeSet<Hash>,
     /// Valid blocks this node declined to vote for (logged once).
     declined: BTreeSet<Hash>,
@@ -668,6 +687,7 @@ impl Engine {
             polls: BTreeMap::new(),
             next_poll: 1,
             votes: BTreeMap::new(),
+            reported: BTreeSet::new(),
             wanted: BTreeSet::new(),
             declined: BTreeSet::new(),
             wait_since: BTreeMap::new(),
@@ -995,22 +1015,52 @@ impl Engine {
         }
     }
 
+    /// The vote `voter` signed at (c, h), from pending votes or the certificate.
+    fn signed_vote_by(&self, c: ChainId, h: u64, voter: &Address) -> Option<(Hash, Signature)> {
+        if let Some((hash, _, sig)) = self.votes.get(&(c, h)).and_then(|l| l.iter().find(|(_, a, _)| a == voter)) {
+            return Some((*hash, sig.clone()));
+        }
+        let (b, cert) = self.accepted.get(&(c, h))?;
+        let (_, sig) = cert.as_ref()?.votes.iter().find(|(a, _)| a == voter)?;
+        Some((b.hash(), sig.clone()))
+    }
+
+    /// Submit slashing evidence for a validator that signed two different
+    /// blocks at one height (once per validator).
+    fn report_vote_equivocation(&mut self, c: ChainId, h: u64, voter: Address, a: (Hash, Signature), b: (Hash, Signature)) {
+        if !self.reported.insert(voter) {
+            return;
+        }
+        self.log(format!("vote equivocation by {voter} at {c:?} #{h}: submitting slashing evidence"));
+        let kind = KerckhoffsKind::SlashVote { chain: c, height: h, voter, a, b };
+        let tx = Tx::Kerckhoffs(KerckhoffsTx { base: Transfer::default(), kind });
+        if let Err(e) = self.submit_tx(tx, None) {
+            self.log(format!("slashing evidence for {voter} rejected: {e}"));
+        }
+    }
+
     fn on_vote(&mut self, from: Address, c: ChainId, h: u64, hash: Hash, voter: Address, sig: Signature) {
         let tip = self.ledger.tip(c).0;
         if h + 64 <= tip || h > tip + 8 {
+            return;
+        }
+        let prev = self.signed_vote_by(c, h, &voter);
+        if prev.as_ref().is_some_and(|(ph, _)| *ph == hash) {
+            return; // duplicate
+        }
+        let Some(v) = self.ledger.validators.get(&voter) else { return };
+        if !v.signing_key.verify(ctx::VOTE, &vote_msg(c, h, &hash), &sig) {
+            return;
+        }
+        if let Some(prev) = prev {
+            // Two valid votes for different blocks at one height: slashable.
+            self.report_vote_equivocation(c, h, voter, prev, (hash, sig));
             return;
         }
         if self.accepted.get(&(c, h)).is_some_and(|e| e.1.is_some()) {
             return;
         }
         let list = self.votes.entry((c, h)).or_default();
-        if list.iter().any(|(_, a, _)| *a == voter) {
-            return;
-        }
-        let Some(v) = self.ledger.validators.get(&voter) else { return };
-        if !v.signing_key.verify(ctx::VOTE, &vote_msg(c, h, &hash), &sig) {
-            return;
-        }
         list.push((hash, voter, sig.clone()));
         self.broadcast(&Msg::Vote { chain: c, height: h, hash, voter, sig }, Some(from));
         if h <= tip {
@@ -1074,13 +1124,35 @@ impl Engine {
         }
     }
 
-    fn on_chits(&mut self, from: Address, id: u64, pref: Option<Hash>) {
-        let Some(p) = self.polls.get_mut(&id) else { return };
-        let Some(m) = p.pending.remove(&from) else { return };
-        if let Some(h) = pref {
-            *p.votes.entry(h).or_default() += m;
+    fn on_chits(&mut self, from: Address, id: u64, pref: Option<Hash>, sig: Option<Signature>) {
+        let Some(p) = self.polls.get(&id) else { return };
+        if !p.pending.contains_key(&from) {
+            return;
         }
-        if p.pending.is_empty() {
+        let (c, h) = (p.chain, p.height);
+        // A final chit must carry a valid finality-vote signature; one that
+        // does not is not counted.
+        let signed_ok = match (&pref, &sig) {
+            (Some(hash), Some(s)) => self
+                .ledger
+                .validators
+                .get(&from)
+                .is_some_and(|v| v.signing_key.verify(ctx::VOTE, &vote_msg(c, h, hash), s)),
+            (_, None) => true,
+            (None, Some(_)) => false,
+        };
+        let p = self.polls.get_mut(&id).expect("checked above");
+        let m = p.pending.remove(&from).expect("checked above");
+        if let (Some(hash), true) = (pref, signed_ok) {
+            *p.votes.entry(hash).or_default() += m;
+        }
+        let done = p.pending.is_empty();
+        // A signed final chit is a finality vote: record it (this also catches
+        // a validator contradicting its own earlier vote).
+        if let (Some(hash), Some(s), true) = (pref, sig, signed_ok) {
+            self.on_vote(from, c, h, hash, from, s);
+        }
+        if done {
             self.finish_poll(id);
         }
     }
@@ -1253,16 +1325,21 @@ impl Engine {
             Msg::Block(b) => self.add_block(b, Some(from)),
             Msg::Query { id, chain, height } => {
                 let tip = self.ledger.tip(chain).0;
-                let pref = if height <= tip {
-                    self.accepted.get(&(chain, height)).map(|e| e.0.hash())
+                let (pref, sig) = if height <= tip {
+                    let hash = self.accepted.get(&(chain, height)).map(|e| e.0.hash());
+                    // Final answer: sign it exactly like a finality vote.
+                    let sig = hash
+                        .filter(|_| self.active_in(chain))
+                        .map(|hash| self.key.sign(ctx::VOTE, &vote_msg(chain, height, &hash)));
+                    (hash, sig)
                 } else if height == tip + 1 {
-                    self.quorum.get(&chain).map(|q| q.pref)
+                    (self.quorum.get(&chain).map(|q| q.pref), None)
                 } else {
-                    None
+                    (None, None)
                 };
-                self.send(&from, &Msg::Chits { id, pref });
+                self.send(&from, &Msg::Chits { id, pref, sig });
             }
-            Msg::Chits { id, pref } => self.on_chits(from, id, pref),
+            Msg::Chits { id, pref, sig } => self.on_chits(from, id, pref, sig),
             Msg::Vote { chain, height, hash, voter, sig } => self.on_vote(from, chain, height, hash, voter, sig),
             Msg::GetBlocks { chain, from: start } => self.on_get_blocks(from, chain, start),
             Msg::Blocks(list) => self.on_blocks(list),

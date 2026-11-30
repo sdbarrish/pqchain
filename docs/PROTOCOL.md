@@ -86,6 +86,7 @@ All amounts are native. Kinds:
 | AddValidator | stake ≥ 2,000 locked; block key must be ML-DSA-65; node id = address of that key, not yet registered |
 | AddDelegator | stake ≥ 25; validator active (not slashed, not exiting); delegated ≤ 5 × own stake |
 | Slash | two different, validly signed headers with the same chain, height, round and proposer. Free. Burns the validator's stake and refunds its delegators |
+| SlashVote | two valid finality-vote signatures (context `vote`, message `vote_msg(chain, height, block)`) by the same validator for different blocks at the same chain and height. Free. Same penalty as Slash |
 | Exit | signed (context `validator-exit`) by the key whose address is the validator's withdrawal address. Weight drops to 0 at once; stake and delegations are released `UNBONDING_BLOCKS = 10` Kerckhoffs blocks later and remain slashable until then |
 | CreateZone | fee 100; 1–64 distinct members, each an active primary validator; name 1–32 B; zone id = next integer; membership is fixed |
 | ClaimRewards | signed by the key whose address holds rewards; `nonce` must equal that address's claim count (replay protection); pays the full unclaimed balance as one output |
@@ -172,6 +173,12 @@ node id, key alg, key, weight)`. Used for `set_root` and bridge tracking.
 - **Finality certificates.** After accepting a block, each validator of that chain signs a vote. A
   certificate is a set of distinct votes from more than 2/3 of the chain's stake at the block's anchor.
   Nodes that do not vote (full nodes, syncing nodes) accept a block when they hold such a certificate.
+- **Signed answers.** A poll answer (`Chits`) about a height the responder has already accepted is
+  final and carries the responder's finality-vote signature for that block; a final answer without a
+  valid signature is not counted. Answers about the undecided height are preferences, which change
+  legitimately under Snowball, and are unsigned. Two validly signed votes or final answers by one
+  validator for different blocks at one height are slashing evidence (`SlashVote`); nodes that see
+  them submit the evidence automatically.
 - **Sync** transfers blocks only together with certificates.
 - **Confirmations** (reporting only, not a consensus rule): blocks from a transaction's block to its
   chain's tip, inclusive. `GET /tx/{txid}?confirmations=N` reports the count, finality and whether it

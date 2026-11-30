@@ -63,6 +63,7 @@ compromise of dependencies (mitigated only by `Cargo.lock` pinning); social engi
 |---|---|
 | Double-spend via conflicting blocks | Sampled-quorum consensus; certificates need > 2/3 stake; tested with 20% adversarial voters |
 | Proposer equivocation | Two signed headers for the same slot are slashing evidence (stake burned) |
+| Vote equivocation | Finality votes and final poll answers are signed; two for different blocks at one height are slashing evidence, submitted automatically by any node that sees both |
 | Offline proposer stalls a chain | Proposer rounds every 2 s |
 | Validator escapes slashing by leaving | 10-block unbonding during which stake remains slashable |
 | Nodes disagree because chains are accepted in different orders | Each block carries an anchor; validity uses the validator set at that anchor |

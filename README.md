@@ -22,7 +22,7 @@ Each chain is named after a piece of cryptographic history:
 | Signatures | ML-DSA-65 (NIST FIPS 204) from **libcrux**, which is formally verified, for hot keys; SLH-DSA-SHAKE-128s (FIPS 205, hash-based) for cold keys such as validator withdrawal keys. Algorithm ID byte on every key and signature. Domain-separated contexts per message type. |
 | Hashing | SHA3-256 (FIPS 202). 256-bit addresses; Merkle roots; canonical length-prefixed encoding. |
 | Atbash Chain | UTXO payments, user-created assets, exports to other chains |
-| Kerckhoffs Chain | Validator registry, staking (min 2,000), delegation (min 25, cap 5x own stake), slashing for equivocation (stake burned, delegators refunded) |
+| Kerckhoffs Chain | Validator registry, staking (min 2,000), delegation (min 25, cap 5x own stake), slashing for proposer or vote equivocation (stake burned, delegators refunded) |
 | Cross-chain | Atomic memory: export on Atbash, import on Kerckhoffs, each output spendable once |
 | Consensus | Sampled Quorum Consensus: repeated stake-weighted random polls (k=20, alpha=14, beta=20). Deterministic stake-weighted leader schedule. |
 | Node tiers | Tier-1 validators, full node (replays everything, no stake), light client (checks >2/3-stake finality certificates) |
@@ -199,7 +199,7 @@ Wallets sign locally; only signed transactions are sent to a node (`--rpc http:/
 | Piece | Implementation |
 |---|---|
 | Transport | Hybrid **ML-KEM-768 + X25519** key exchange, **ML-DSA-65** mutual authentication over the full transcript, ChaCha20-Poly1305 frames. Fresh ephemeral keys per connection (forward secrecy). Network ID derived from genesis. |
-| Consensus over the network | Validators poll k=20 stake-weighted samples with `Query`/`Chits` messages (testnet alpha=12, beta=15). |
+| Consensus over the network | Validators poll k=20 stake-weighted samples with `Query`/`Chits` messages (defaults alpha=14, beta=20). Answers about accepted blocks are signed like finality votes; contradicting signatures are slashable. |
 | Finality certificates | After accepting, validators broadcast signed votes; >2/3 of stake forms a certificate. Full nodes and catching-up nodes accept blocks by certificate. |
 | Proposer fallback | Blocks carry a `round`; if the scheduled proposer is offline, the next round's proposer takes over after 2 s. |
 | Cross-chain determinism | Every block carries an `anchor` (Kerckhoffs height) whose validator set governs it, so nodes agree regardless of the order they accept the two chains. |

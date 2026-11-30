@@ -43,8 +43,8 @@ fn messages_roundtrip() {
         Msg::Tx(tx),
         Msg::Block(b.clone()),
         Msg::Query { id: 1, chain: ChainId::Kerckhoffs, height: 2 },
-        Msg::Chits { id: 1, pref: Some(b.hash()) },
-        Msg::Chits { id: 2, pref: None },
+        Msg::Chits { id: 1, pref: Some(b.hash()), sig: None },
+        Msg::Chits { id: 2, pref: None, sig: None },
         Msg::Blocks(vec![(b.clone(), cert)]),
     ] {
         let bytes = m.to_bytes();

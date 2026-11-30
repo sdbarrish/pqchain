@@ -418,6 +418,16 @@ impl Wire for KerckhoffsTx {
                 w.u64(*nonce);
                 sig.put(w);
             }
+            KerckhoffsKind::SlashVote { chain, height, voter, a, b } => {
+                w.u8(7);
+                chain.put(w);
+                w.u64(*height);
+                voter.put(w);
+                for (hash, sig) in [a, b] {
+                    w.fixed(hash);
+                    sig.put(w);
+                }
+            }
         }
     }
     fn get(r: &mut Reader) -> DecodeResult<Self> {
@@ -454,6 +464,13 @@ impl Wire for KerckhoffsTx {
                 authority: PublicKey::get(r)?,
                 nonce: r.u64()?,
                 sig: Signature::get(r)?,
+            },
+            7 => KerckhoffsKind::SlashVote {
+                chain: ChainId::get(r)?,
+                height: r.u64()?,
+                voter: Address::get(r)?,
+                a: (r.hash()?, Signature::get(r)?),
+                b: (r.hash()?, Signature::get(r)?),
             },
             _ => return Err("unknown Kerckhoffs tx kind".into()),
         };

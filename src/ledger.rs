@@ -412,6 +412,11 @@ pub enum KerckhoffsKind {
     /// Pay out accumulated staking rewards to `authority`'s address. `nonce`
     /// must equal the address's claim count, so a claim cannot be replayed.
     ClaimRewards { authority: PublicKey, nonce: u64, sig: Signature },
+    /// Proof that a validator signed finality votes (or final chits, which
+    /// carry the same signature) for two different blocks at one height.
+    /// Honest validators accept at most one block per height and only then
+    /// vote, so two such signatures are never produced honestly.
+    SlashVote { chain: ChainId, height: u64, voter: Address, a: (Hash, Signature), b: (Hash, Signature) },
 }
 
 #[derive(Clone, Debug)]
@@ -455,6 +460,15 @@ impl KerckhoffsTx {
             KerckhoffsKind::ClaimRewards { authority, nonce, .. } => {
                 e.u8(6).u8(authority.alg).bytes(&authority.bytes).u64(*nonce)
             }
+            KerckhoffsKind::SlashVote { chain, height, voter, a, b } => e
+                .u8(7)
+                .u64(chain.code())
+                .u64(*height)
+                .bytes(&voter.0)
+                .bytes(&a.0)
+                .bytes(&a.1.bytes)
+                .bytes(&b.0)
+                .bytes(&b.1.bytes),
         };
         e.hash()
     }
@@ -1303,7 +1317,7 @@ impl Ledger {
         let n_out = outs.get(&NATIVE).copied().unwrap_or(0);
         let (stake, fee) = match &tx.kind {
             // Reporting misbehaviour is free; an exit is authorized by its signature.
-            KerckhoffsKind::Slash { .. } | KerckhoffsKind::Exit { .. } => (0, 0),
+            KerckhoffsKind::Slash { .. } | KerckhoffsKind::SlashVote { .. } | KerckhoffsKind::Exit { .. } => (0, 0),
             KerckhoffsKind::CreateZone { .. } => (0, ZONE_FEE + size_fee(wire_len(tx))),
             KerckhoffsKind::ClaimRewards { .. } => (0, 0),
             KerckhoffsKind::AddValidator { stake, .. } | KerckhoffsKind::AddDelegator { stake, .. } => {
@@ -1356,8 +1370,14 @@ impl Ledger {
                 v.delegated += stake;
                 self.delegations.push(Delegation { node: *node, stake: *stake, reward: *reward });
             }
-            KerckhoffsKind::Slash { a, b } => {
-                let node = self.check_equivocation(a, b)?;
+            KerckhoffsKind::Slash { .. } | KerckhoffsKind::SlashVote { .. } => {
+                let node = match &tx.kind {
+                    KerckhoffsKind::Slash { a, b } => self.check_equivocation(a, b)?,
+                    KerckhoffsKind::SlashVote { chain, height, voter, a, b } => {
+                        self.check_vote_equivocation(*chain, *height, voter, a, b)?
+                    }
+                    _ => unreachable!(),
+                };
                 let v = self.validators.get_mut(&node).unwrap();
                 v.slashed = true;
                 self.burned += v.stake;
@@ -1499,6 +1519,31 @@ impl Ledger {
             }
         }
         Ok(ha.proposer)
+    }
+
+    /// Two valid finality-vote signatures by `voter` for different blocks at
+    /// the same (chain, height).
+    pub fn check_vote_equivocation(
+        &self,
+        chain: ChainId,
+        height: u64,
+        voter: &Address,
+        a: &(Hash, Signature),
+        b: &(Hash, Signature),
+    ) -> Result<Address, String> {
+        if a.0 == b.0 {
+            return Err("votes are for the same block".into());
+        }
+        let v = self.validators.get(voter).ok_or("unknown validator")?;
+        if v.slashed {
+            return Err("validator already slashed".into());
+        }
+        for (hash, sig) in [a, b] {
+            if !v.signing_key.verify(ctx::VOTE, &crate::consensus::vote_msg(chain, height, hash), sig) {
+                return Err("evidence signature invalid".into());
+            }
+        }
+        Ok(*voter)
     }
 
     /// Fully validate and apply a block. On error, `self` is unchanged.

@@ -8,6 +8,7 @@
 //! PROTOTYPE: not audited, not for real value.
 #![forbid(unsafe_code)]
 
+pub mod checkpoint;
 pub mod codec;
 pub mod consensus;
 pub mod crypto;

@@ -72,7 +72,7 @@ pub fn from_ledger_set(set: &ValidatorSet) -> BridgeValidators {
     set.values().filter(|v| v.weight() > 0).map(|v| (v.signing_key.clone(), v.weight())).collect()
 }
 
-fn to_validator_set(v: &BridgeValidators) -> ValidatorSet {
+pub fn to_validator_set(v: &BridgeValidators) -> ValidatorSet {
     v.iter()
         .map(|(k, w)| {
             let id = k.address();

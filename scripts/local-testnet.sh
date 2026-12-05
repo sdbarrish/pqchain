@@ -236,10 +236,14 @@ wait_all hamming 1 "${ALL[@]}"
 wallet hamming-post --key "$WORK/alice.key" --namespace rollup1 --file "$ROOT/README.md" | sed 's/^/  /'
 wait_all hamming 2 "${ALL[@]}"
 for _ in $(seq 1 50); do rpc 8104 /hamming/proof/2/0 >/dev/null 2>&1 && break; sleep 0.2; done
-"$BIN" wallet --rpc http://127.0.0.1:8104 hamming-sample --height 2 --samples 20 | sed 's/^/  /'
-"$BIN" wallet --rpc http://127.0.0.1:8104 hamming-get --height 2 --out "$WORK/blob.out" | sed 's/^/  /'
+# The light client trusts only the genesis file, then follows Kerckhoffs certificates.
+"$BIN" wallet --rpc http://127.0.0.1:8104 light-init --genesis "$WORK/genesis.json" --out "$WORK/light.json" | sed 's/^/  /'
+"$BIN" wallet --rpc http://127.0.0.1:8104 hamming-sample --trust "$WORK/light.json" --height 2 --samples 20 | sed 's/^/  /'
+"$BIN" wallet --rpc http://127.0.0.1:8104 hamming-get --trust "$WORK/light.json" --height 2 --out "$WORK/blob.out" | sed 's/^/  /'
 cmp -s "$ROOT/README.md" "$WORK/blob.out" || fail "rebuilt blob differs from the original"
-ok "light client verified inclusion + 20 random shards; the blob was rebuilt from a random half of its shards, byte-identical"
+LC_H=$(python3 -c "import json; print(json.load(open('$WORK/light.json'))['kerckhoffs_height'])")
+[ "$LC_H" -ge 1 ] || fail "light client should have followed Kerckhoffs certificates"
+ok "light client followed Kerckhoffs certificates from genesis to #$LC_H, verified inclusion + 20 random shards; the blob was rebuilt from a random half of its shards, byte-identical"
 
 say "Staking rewards"
 W0=$(wallet show --key "$WORK/validator-0/withdrawal.key")
@@ -251,13 +255,39 @@ PAID=$(native 8104 kerckhoffs "$W0")
 [ "$PAID" -gt 0 ] || fail "validator-0 should have been paid"
 ok "validator-0 claimed $PAID with its SLH-DSA cold key (paid on the Kerckhoffs Chain)"
 
-say "Fast restart from a snapshot"
+say "Fast restart from a snapshot, with a weak-subjectivity checkpoint"
 grep -h "snapshot written" "$WORK/validator-0.log" | tail -1 | sed 's/^/  /'
+# A checkpoint taken from another node pins the latest certified blocks.
+"$BIN" wallet --rpc http://127.0.0.1:8101 checkpoint --out "$WORK/checkpoint.json" | sed 's/^/  /'
 kill "$PID_validator_0"
+sleep 0.5
+# A checkpoint contradicting the node's own history is refused at startup.
+python3 - "$WORK" <<'PY'
+import json, sys
+w = sys.argv[1]
+cp = json.load(open(f"{w}/checkpoint.json"))
+bad = dict(cp, blocks=[dict(b, hash=("f" * 64) if b["chain"] == "kerckhoffs" else b["hash"]) for b in cp["blocks"]])
+json.dump(bad, open(f"{w}/checkpoint-bad.json", "w"))
+cfg = json.load(open(f"{w}/validator-0/config.json"))
+json.dump(dict(cfg, checkpoint="../checkpoint-bad.json"), open(f"{w}/validator-0/config.json", "w"))
+PY
+if OUT=$(timeout 20 "$BIN" node --config "$WORK/validator-0/config.json" 2>&1); then fail "a contradicting checkpoint must stop the node"; fi
+echo "$OUT" | grep -q "followed another history" || fail "unexpected error: $OUT"
+ok "a checkpoint that contradicts local data is refused: $(echo "$OUT" | tail -1 | cut -c1-100)…"
+python3 - "$WORK" <<'PY'
+import json, sys
+w = sys.argv[1]
+cfg = json.load(open(f"{w}/validator-0/config.json"))
+json.dump(dict(cfg, checkpoint="../checkpoint.json"), open(f"{w}/validator-0/config.json", "w"))
+PY
 start_node validator-0
 for _ in $(seq 1 50); do grep -q "restored from disk" "$WORK/validator-0.log" && break; sleep 0.2; done
 ok "validator-0 $(grep -h "restored from disk" "$WORK/validator-0.log" | tail -1 | sed 's/^\[[^]]*\] //')"
 wait_all kerckhoffs 7 8100
+PINS=$(rpc 8100 /status | jget "d['checkpoint_pins']")
+[ "$PINS" -ge 3 ] || fail "validator-0 should run with the checkpoint ($PINS pins)"
+[ "$(rpc 8100 /status | jget "d['checkpoint_violation']")" = None ] || fail "no violation expected"
+ok "validator-0 runs with the checkpoint: $PINS chains pinned, no violations"
 
 say "Confirmations"
 TX=$(wallet send --key "$WORK/alice.key" --to "$BOB" --amount 1 | awk '{print $NF}')

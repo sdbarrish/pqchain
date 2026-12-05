@@ -42,8 +42,10 @@ compromise of dependencies (mitigated only by `Cargo.lock` pinning); social engi
    is only as safe as its member set.
 3. **Synchrony for liveness only.** Safety does not depend on timing; liveness needs messages to arrive
    within the poll timeout (400 ms) and round time (2 s) most of the time.
-4. **Light-client checkpoints.** Bridges and Hamming light clients trust one initial validator set (a
-   registration or a node's `/validators` reply). Everything after it is verified.
+4. **Checkpoints.** Bridges trust the validator set approved at registration; Hamming light clients
+   trust the genesis file or a checkpoint obtained out of band; full nodes syncing from scratch rely
+   on a recent checkpoint against long-range forks. Everything after the trusted point is verified
+   through certificates; no single node's word is trusted.
 5. **Local storage is trusted.** `chain.log` and `snapshot.bin` are checksummed against accidental
    corruption, not against an attacker who can write to the node's disk.
 

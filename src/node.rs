@@ -365,6 +365,11 @@ pub struct NodeConfig {
     /// Address other nodes should dial (defaults to `listen`).
     #[serde(default)]
     pub advertise: Option<String>,
+    /// Weak-subjectivity checkpoint file (see `checkpoint`): blocks at its
+    /// pinned heights must match, protecting a fresh sync against
+    /// long-range attacks.
+    #[serde(default)]
+    pub checkpoint: Option<String>,
 }
 
 // ───────────────────────────── storage ─────────────────────────────
@@ -646,6 +651,10 @@ pub struct Engine {
     votes: BTreeMap<(ChainId, u64), Vec<(Hash, Address, Signature)>>,
     /// Validators we already submitted vote-equivocation evidence for.
     reported: BTreeSet<Address>,
+    /// Checkpointed (chain, height) -> block hash.
+    pins: BTreeMap<(ChainId, u64), Hash>,
+    /// Set if a peer offered a finalized history contradicting the checkpoint.
+    pub checkpoint_violation: Option<String>,
     wanted: BTreeSet<Hash>,
     /// Valid blocks this node declined to vote for (logged once).
     declined: BTreeSet<Hash>,
@@ -688,6 +697,8 @@ impl Engine {
             next_poll: 1,
             votes: BTreeMap::new(),
             reported: BTreeSet::new(),
+            pins: BTreeMap::new(),
+            checkpoint_violation: None,
             wanted: BTreeSet::new(),
             declined: BTreeSet::new(),
             wait_since: BTreeMap::new(),
@@ -909,8 +920,80 @@ impl Engine {
         }
     }
 
+    /// Install a weak-subjectivity checkpoint. Fails if it is for another
+    /// network or contradicts blocks this node already accepted.
+    pub fn set_checkpoint(&mut self, cp: &crate::checkpoint::Checkpoint) -> Result<(), String> {
+        if cp.network()? != self.ledger.network_id {
+            return Err("checkpoint is for another network".into());
+        }
+        let pins = cp.pins()?;
+        for ((c, h), want) in &pins {
+            // The local block at that height: from the accepted index, or the
+            // tip (blocks folded into a snapshot are not indexed).
+            let local = self.accepted.get(&(*c, *h)).map(|(b, _)| b.hash()).or_else(|| {
+                let (th, thash) = self.ledger.tip(*c);
+                (th == *h).then_some(thash)
+            });
+            match local {
+                Some(have) if have != *want => {
+                    return Err(format!(
+                        "local {} #{h} is {} but the checkpoint pins {}: this data directory followed another \
+                         history; remove it and resync",
+                        c.name(),
+                        short(&have),
+                        short(want)
+                    ));
+                }
+                None if *h < self.ledger.tip(*c).0 => {
+                    self.log(format!("checkpoint: {} #{h} is in a snapshot and cannot be compared locally", c.name()))
+                }
+                _ => {}
+            }
+        }
+        self.log(format!("checkpoint: {} pinned blocks", pins.len()));
+        self.pins = pins;
+        Ok(())
+    }
+
+    /// A checkpoint of this node's latest certified blocks, for operators to
+    /// publish and for light clients to start from.
+    pub fn checkpoint(&self) -> crate::checkpoint::Checkpoint {
+        let certified = |c: ChainId| {
+            self.accepted.range((c, 0)..=(c, u64::MAX)).rev().find(|(_, (_, cert))| cert.is_some()).map(|((_, h), (b, _))| (*h, b.hash()))
+        };
+        let blocks = self
+            .ledger
+            .chains()
+            .into_iter()
+            .filter_map(|c| certified(c).map(|(h, hash)| crate::checkpoint::PinnedBlock { chain: chain_slug(c), height: h, hash: hex::encode(hash) }))
+            .collect();
+        let kh = certified(ChainId::Kerckhoffs).map_or(0, |(h, _)| h);
+        let set = self.ledger.validators_at(kh).map(crate::playfair::from_ledger_set).unwrap_or_default();
+        crate::checkpoint::Checkpoint {
+            network_id: hex::encode(self.ledger.network_id),
+            blocks,
+            kerckhoffs_height: kh,
+            validators: crate::checkpoint::encode_set(&set),
+        }
+    }
+
     fn accept(&mut self, b: Block, cert: Option<FinalityCert>, how: &str) {
         let (c, h, hash) = (b.header().chain, b.header().height, b.hash());
+        if let Some(want) = self.pins.get(&(c, h))
+            && *want != hash
+        {
+            // A finalized history that contradicts the checkpoint: a long-range
+            // fork (or a checkpoint for another history). Never adopt it.
+            let msg = format!(
+                "refused {} #{h} {}: checkpoint pins {} (long-range fork?)",
+                c.name(),
+                short(&hash),
+                short(want)
+            );
+            self.log(msg.clone());
+            self.checkpoint_violation = Some(msg);
+            return;
+        }
         if let Err(e) = self.ledger.apply_block(&b) {
             self.log(format!("BUG: decided block {} #{h} failed to apply: {e}", c.name()));
             return;
@@ -1431,6 +1514,8 @@ impl Engine {
             "contracts": self.ledger.feistel.contracts.len(),
             "zones": zones,
             "mempool": self.mempool.len(),
+            "checkpoint_pins": self.pins.len(),
+            "checkpoint_violation": self.checkpoint_violation,
             "mempool_min_fee_rate_per_kb": self.mempool.min_rate_per_kb(),
             "state_root": hex::encode(self.ledger.state_root()),
             "total_stake": self.ledger.total_weight(),
@@ -1654,6 +1739,10 @@ pub async fn run(config_path: &Path) -> Result<(), String> {
         records,
     )?));
     let key = Arc::new(load_key(&key_path)?);
+    if let Some(cp) = &cfg.checkpoint {
+        let cp = crate::checkpoint::Checkpoint::load(&resolve(&base, cp))?;
+        engine.lock().unwrap().set_checkpoint(&cp)?;
+    }
     {
         let mut e = engine.lock().unwrap();
         e.listen = cfg.advertise.clone().unwrap_or_else(|| cfg.listen.clone());

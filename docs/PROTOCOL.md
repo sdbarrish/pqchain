@@ -180,6 +180,18 @@ node id, key alg, key, weight)`. Used for `set_root` and bridge tracking.
   validator for different blocks at one height are slashing evidence (`SlashVote`); nodes that see
   them submit the evidence automatically.
 - **Sync** transfers blocks only together with certificates.
+- **Weak-subjectivity checkpoints** (`src/checkpoint.rs`; node policy, not a validity rule). A node
+  configured with a checkpoint file (`"checkpoint"` in its config) refuses any block at a pinned
+  (chain, height) whose hash differs, and refuses to start if its own data contradicts a pin. Pins fix
+  every ancestor through parent hashes. `GET /checkpoint` (or `wallet checkpoint`) exports a node's latest
+  certified blocks and the Kerckhoffs validator set after them; operators compare it with independent
+  sources before using it. A checkpoint should be more recent than the unbonding period of any
+  validator whose key may have leaked.
+- **Light clients** start from a checkpoint's Kerckhoffs validator set, or from the genesis set
+  (`wallet light-init --genesis`, trusting only the genesis file), and follow every Kerckhoffs header
+  with its certificate (`/bridge/kheader/{h}`), applying the same rule as Playfair `Update`: > 2/3 of the
+  tracked set signs, and the next set hashes to the header's `set_root`. A Hamming inclusion proof is
+  checked against the tracked set at the block's anchor. The trust file is advanced after each sync.
 - **Confirmations** (reporting only, not a consensus rule): blocks from a transaction's block to its
   chain's tip, inclusive. `GET /tx/{txid}?confirmations=N` reports the count, finality and whether it
   meets `N` (default 20).

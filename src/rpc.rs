@@ -200,6 +200,10 @@ async fn hamming_shard(State(e): State<Shared>, Path((height, index, i)): Path<(
     Ok(Json(json!({ "shard": hex::encode(shard), "branch": branch.iter().map(hex::encode).collect::<Vec<_>>() })))
 }
 
+async fn checkpoint(State(e): State<Shared>) -> Json<Value> {
+    Json(json!(e.lock().unwrap().checkpoint()))
+}
+
 async fn network(State(e): State<Shared>) -> Json<Value> {
     let e = e.lock().unwrap();
     Json(json!({ "network_id": hex::encode(e.ledger.network_id), "kerckhoffs_height": e.ledger.tip(ChainId::Kerckhoffs).0 }))
@@ -310,6 +314,7 @@ pub async fn serve(addr: &str, engine: Shared) -> Result<(), String> {
         .route("/hamming/proof/{height}/{index}", get(hamming_proof))
         .route("/hamming/shard/{height}/{index}/{i}", get(hamming_shard))
         .route("/network", get(network))
+        .route("/checkpoint", get(checkpoint))
         .route("/bridge/set/{h}", get(bridge_set))
         .route("/bridge/kheader/{h}", get(bridge_kheader))
         .route("/bridge/outbox/{dest}", get(bridge_outbox))

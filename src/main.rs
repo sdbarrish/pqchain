@@ -221,6 +221,9 @@ enum WalletCmd {
     },
     /// Hamming Chain: light-client availability check by random sampling.
     HammingSample {
+        /// Light-client trust file (from `light-init` or `checkpoint`); updated in place.
+        #[arg(long)]
+        trust: PathBuf,
         #[arg(long)]
         height: u64,
         #[arg(long, default_value_t = 0)]
@@ -230,10 +233,33 @@ enum WalletCmd {
     },
     /// Hamming Chain: rebuild a blob from a random half of its shards.
     HammingGet {
+        /// Light-client trust file (from `light-init` or `checkpoint`); updated in place.
+        #[arg(long)]
+        trust: PathBuf,
         #[arg(long)]
         height: u64,
         #[arg(long, default_value_t = 0)]
         index: usize,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Light client: start from the genesis validator set (trusts only the
+    /// genesis file, not any node).
+    LightInit {
+        #[arg(long)]
+        genesis: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Light client: follow Kerckhoffs certificates from the trust file to the
+    /// node's tip, verifying each one (the file is updated).
+    LightSync {
+        #[arg(long)]
+        trust: PathBuf,
+    },
+    /// Save the node's latest certified blocks as a checkpoint. Use only a node
+    /// you trust, and compare with other sources before relying on it.
+    Checkpoint {
         #[arg(long)]
         out: PathBuf,
     },
@@ -385,6 +411,7 @@ fn testnet_init(
             rpc: format!("127.0.0.1:{}", rpc as usize + i),
             peers: (0..dial).map(|j| format!("127.0.0.1:{}", p2p as usize + j)).collect(),
             advertise: None,
+            checkpoint: None,
         };
         write_json(&nd.join("config.json"), &cfg)?;
     }
@@ -489,16 +516,36 @@ fn wallet_cmd(rpc: &str, cmd: WalletCmd) -> Result<(), String> {
             }
             submit(&c, tx)?;
         }
-        WalletCmd::HammingSample { height, index, samples } => {
-            let (cm, picked) = wallet::hamming_sample(&c, height, index, samples)?;
-            println!("blob included in finalized Hamming block #{height} (certificate checked)");
+        WalletCmd::HammingSample { trust, height, index, samples } => {
+            let (cm, picked) = wallet::hamming_sample(&c, &trust, height, index, samples)?;
+            println!("blob included in finalized Hamming block #{height} (certificate checked against the light client's validator set)");
             println!("sampled shards {picked:?} of {}: all verified", cm.shards());
             println!("probability the blob is unavailable: < {:.1e}", pqchain::hamming::miss_probability(samples));
         }
-        WalletCmd::HammingGet { height, index, out } => {
-            let (data, used) = wallet::hamming_get(&c, height, index)?;
+        WalletCmd::HammingGet { trust, height, index, out } => {
+            let (data, used) = wallet::hamming_get(&c, &trust, height, index)?;
             std::fs::write(&out, &data).map_err(|e| e.to_string())?;
             println!("rebuilt {} bytes from shards {used:?} -> {}", data.len(), out.display());
+        }
+        WalletCmd::LightInit { genesis, out } => {
+            let g: Genesis = serde_json::from_str(&std::fs::read_to_string(&genesis).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            let cp = pqchain::checkpoint::Checkpoint::from_genesis(&g.network_id()?, &g.ledger()?.validators);
+            cp.save(&out)?;
+            println!("light client starts at genesis of network {} -> {}", cp.network_id, out.display());
+        }
+        WalletCmd::LightSync { trust } => {
+            let lc = wallet::light_sync(&c, &trust)?;
+            let set = lc.set_at(lc.tip).map_or(0, |s| s.len());
+            println!("light client at Kerckhoffs #{} ({set} validators), every certificate verified", lc.tip);
+        }
+        WalletCmd::Checkpoint { out } => {
+            let cp: pqchain::checkpoint::Checkpoint = serde_json::from_value(c.get("/checkpoint")?).map_err(|e| e.to_string())?;
+            cp.save(&out)?;
+            for b in &cp.blocks {
+                println!("{} #{} {}", b.chain, b.height, b.hash);
+            }
+            println!("checkpoint -> {} (verify these hashes with other sources)", out.display());
         }
         WalletCmd::BridgeApprove { key, remote, name, k_height } => {
             println!("{}", wallet::bridge_approve(&Client::new(&remote), &node::load_key(&key)?, &name, k_height)?);

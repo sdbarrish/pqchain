@@ -272,35 +272,32 @@ pub fn hamming_post(c: &Client, key: &Keypair, namespace: &str, data: Vec<u8>) -
     Ok(Tx::Hamming(BlobTx::new(base, ns, data).sign(&vec![key; n])))
 }
 
-/// The current validator set as published by the node (a light-client
-/// checkpoint: a production light client would track it via Kerckhoffs
-/// Chain certificates from genesis instead of trusting one node).
-pub fn validator_checkpoint(c: &Client) -> Result<ValidatorSet, String> {
-    let v = c.get("/validators")?;
-    let mut set = ValidatorSet::new();
-    for x in v["validators"].as_array().ok_or("unexpected RPC reply")? {
-        let key = PublicKey {
-            alg: ALG_ML_DSA_65,
-            bytes: hex::decode(x["signing_key"].as_str().unwrap_or("")).map_err(|e| e.to_string())?,
-        };
-        let node_id = key.address();
-        if x["node_id"].as_str() != Some(node_id.to_text().as_str()) {
-            return Err("node returned an inconsistent validator key".into());
-        }
-        set.insert(
-            node_id,
-            Validator {
-                node_id,
-                signing_key: key,
-                withdrawal: Address::from_text(x["withdrawal"].as_str().unwrap_or(""))?,
-                stake: x["weight"].as_u64().unwrap_or(0),
-                delegated: 0,
-                slashed: x["slashed"].as_bool().unwrap_or(false),
-                exit_at: None,
-            },
-        );
+/// Bring the light client stored in `trust` (a checkpoint file) up to the
+/// node's latest certified Kerckhoffs block, verifying every header's
+/// certificate against the set already trusted and every new set against the
+/// header's `set_root`. The file is updated, so the next sync is incremental.
+/// Nothing the node says is trusted beyond what the certificates prove.
+pub fn light_sync(c: &Client, trust: &std::path::Path) -> Result<crate::playfair::Counterparty, String> {
+    use crate::checkpoint::{decode, encode_set, follow, Checkpoint};
+    let mut cp = Checkpoint::load(trust)?;
+    let (nid, _) = network_id(c)?;
+    if cp.network()? != nid {
+        return Err("the node is on a different network than the checkpoint".into());
     }
-    Ok(set)
+    let mut lc = cp.light_client()?;
+    // Stops at the first height the node has not certified yet.
+    while let Ok(v) = c.get(&format!("/bridge/kheader/{}", lc.tip + 1)) {
+        let header = decode(v["header"].as_str().ok_or("unexpected RPC reply")?)?;
+        let cert = decode(v["cert"].as_str().ok_or("unexpected RPC reply")?)?;
+        follow(&mut lc, &header, &cert, list_from_hex(&v["validators"])?)
+            .map_err(|e| format!("Kerckhoffs #{}: {e} (the node served an invalid history)", lc.tip + 1))?;
+    }
+    if lc.tip > cp.kerckhoffs_height {
+        cp.kerckhoffs_height = lc.tip;
+        cp.validators = encode_set(lc.set_at(lc.tip).expect("just tracked"));
+        cp.save(trust)?;
+    }
+    Ok(lc)
 }
 
 fn shard(c: &Client, height: u64, index: usize, i: u32) -> Result<(Vec<u8>, Vec<Hash>), String> {
@@ -318,12 +315,27 @@ fn shard(c: &Client, height: u64, index: usize, i: u32) -> Result<(Vec<u8>, Vec<
 /// Light-client data-availability check: verify the blob is in a finalized
 /// block, then fetch and verify `samples` random shards. Returns the
 /// commitment and the indices sampled.
-pub fn hamming_sample(c: &Client, height: u64, index: usize, samples: u32) -> Result<(crate::hamming::BlobCommitment, Vec<u32>), String> {
+///
+/// The certificate is checked against the validator set at the block's anchor
+/// as tracked by the light client in `trust` (see [`light_sync`]).
+pub fn hamming_sample(
+    c: &Client,
+    trust: &std::path::Path,
+    height: u64,
+    index: usize,
+    samples: u32,
+) -> Result<(crate::hamming::BlobCommitment, Vec<u32>), String> {
     let p = c.get(&format!("/hamming/proof/{height}/{index}"))?;
     let proof = crate::hamming::InclusionProof::from_bytes(
         &hex::decode(p["proof"].as_str().ok_or("no proof")?).map_err(|e| e.to_string())?,
     )?;
-    proof.verify(&validator_checkpoint(c)?)?;
+    let lc = light_sync(c, trust)?;
+    let anchor = proof.header.anchor;
+    if anchor > lc.tip {
+        return Err(format!("block anchors to Kerckhoffs #{anchor}, beyond the certified #{} (retry later)", lc.tip));
+    }
+    let set = lc.set_at(anchor).ok_or("block is older than the light client's checkpoint")?;
+    proof.verify(&crate::playfair::to_validator_set(set))?;
     let cm = proof.commitment;
     let mut picked = Vec::new();
     for _ in 0..samples {
@@ -339,8 +351,8 @@ pub fn hamming_sample(c: &Client, height: u64, index: usize, samples: u32) -> Re
 
 /// Download any `k` random shards (deliberately mixing data and parity) and
 /// rebuild the blob, checking each shard and the result.
-pub fn hamming_get(c: &Client, height: u64, index: usize) -> Result<(Vec<u8>, Vec<u32>), String> {
-    let (cm, _) = hamming_sample(c, height, index, 0)?;
+pub fn hamming_get(c: &Client, trust: &std::path::Path, height: u64, index: usize) -> Result<(Vec<u8>, Vec<u32>), String> {
+    let (cm, _) = hamming_sample(c, trust, height, index, 0)?;
     let n = cm.shards();
     let mut order: Vec<u32> = (0..n).collect();
     for i in (1..order.len()).rev() {

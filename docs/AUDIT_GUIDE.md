@@ -24,6 +24,7 @@ About 7,600 lines of Rust in `src/`, no `unsafe` (`#![forbid(unsafe_code)]`). Ou
 | `src/transport.rs` | ~250 | Hybrid handshake, encrypted framing | Transcript binding, nonce handling, limits |
 | `src/consensus.rs` | ~220 | Snowball reference, finality certificates, light client | Certificate threshold, duplicate votes |
 | `src/playfair.rs` | ~210 | Bridge light client and proof checks | Set tracking, proof validation |
+| `src/checkpoint.rs` | ~150 | Weak-subjectivity checkpoints, light-client trust root | Pins enforced before apply; trust file cannot widen trust |
 | `src/discovery.rs` | ~210 | Peer book: who to dial, what to share | Poisoning: overwrites, quotas, eviction, dial order |
 | `src/mempool.rs` | ~180 | Pending pool and fee market (policy, not consensus) | Eviction cannot drop valid dependants silently; fee measured, not declared |
 | `src/hamming.rs` | ~160 | Erasure coding, commitments, sampling | Commitment binding, reconstruction checks |

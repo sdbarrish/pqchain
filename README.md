@@ -69,11 +69,14 @@ Not yet supported: contract-to-contract calls, contract upgrades, an EVM compati
 pqchain wallet export --key alice.key --amount 5000 --from atbash --to hamming
 pqchain wallet import --key alice.key --chain hamming
 pqchain wallet hamming-post --key alice.key --namespace rollup1 --file data.bin
-pqchain wallet hamming-sample --height 2 --samples 20      # light-client availability check
-pqchain wallet hamming-get --height 2 --out rebuilt.bin    # rebuild from a random half of the shards
+pqchain wallet light-init --genesis genesis.json --out light.json          # trust only the genesis file
+pqchain wallet hamming-sample --trust light.json --height 2 --samples 20   # light-client availability check
+pqchain wallet hamming-get --trust light.json --height 2 --out rebuilt.bin # rebuild from a random half of the shards
 ```
 
-Limits: the light client takes the validator set from one node as a checkpoint (a production client would follow Kerckhoffs Chain certificates from genesis); nodes keep all blobs (no pruning yet); there is no fraud-proof path for nodes that only sample.
+The light client follows Kerckhoffs Chain certificates from its trust file (genesis or a checkpoint) and checks each blob's certificate against the validator set at the block's anchor; it does not take the validator set from the node. Limits: nodes keep all blobs (no pruning yet); there is no fraud-proof path for nodes that only sample.
+
+Full nodes can be given a **weak-subjectivity checkpoint** (`"checkpoint": "checkpoint.json"` in the node config; export one with `pqchain wallet checkpoint --out checkpoint.json` from a node you trust and compare the hashes with other sources). A node with a checkpoint refuses any history that contradicts it, which protects a fresh sync against long-range forks signed with old validator keys.
 
 ## Playfair Chain (bridges)
 

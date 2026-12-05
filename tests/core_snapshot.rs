@@ -22,7 +22,7 @@ fn busy_ledger() -> Ledger {
     };
     // Zone registration + exit + delegation on Kerckhoffs.
     let base = Transfer::spend(&[(OutPoint { txid: [7; 32], index: 0 }, Source::Local, &alice)], vec![TxOut::native(alice.address(), 890)]); // zone fee + size fee
-    let zone = KerckhoffsTx { base, kind: KerckhoffsKind::CreateZone { name: "games".into(), members: vals[..3].iter().map(|v| v.address()).collect() } }.sign(&[&alice]);
+    let zone = KerckhoffsTx { base, kind: KerckhoffsKind::CreateZone { name: "games".into(), members: vals[..4].iter().map(|v| v.address()).collect() } }.sign(&[&alice]);
     let exit = KerckhoffsTx::exit(vals[3].address(), &vals[3]);
     let b = propose(&l, key(&l, ChainId::Kerckhoffs), Body::Kerckhoffs(vec![zone, exit]), 1);
     l.apply_block(&b).unwrap();
@@ -40,6 +40,7 @@ fn busy_ledger() -> Ledger {
     l.apply_block(&b).unwrap();
     l.relay_consumed.insert((ChainId::Atbash, OutPoint { txid: [1; 32], index: 2 }));
     l.zone_utxos.entry(0).or_default().insert(OutPoint { txid: [2; 32], index: 0 }, TxOut::native(alice.address(), 3_999));
+    l.zone_backing.insert((0, NATIVE), 3_999);
     l.claim_nonces.insert(alice.address(), 3);
     l.rewards.insert(alice.address(), 77);
     l.minted += 77;
@@ -64,6 +65,7 @@ fn snapshot_roundtrip_preserves_state_root() {
     assert_eq!(back.validator_history.len(), l.validator_history.len());
     assert_eq!(back.tip(ChainId::Zone(0)), l.tip(ChainId::Zone(0)));
     assert_eq!(back.feistel.contracts[&Address([5; 32])].storage.len(), 1);
+    assert_eq!(back.zone_backing, l.zone_backing);
 }
 
 #[test]

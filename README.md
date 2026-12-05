@@ -157,14 +157,15 @@ Reward arithmetic is not formally proved: the solver could not finish symbolic 1
 
 | Piece | Implementation |
 |---|---|
-| Registration | `CreateZone { name, members }` on the Kerckhoffs Chain (fee 100, burned). Members must be active primary validators. |
+| Registration | `CreateZone { name, members }` on the Kerckhoffs Chain (fee 100, burned). 4 to 64 members, each an active primary validator. |
 | Validation | Only members propose and vote on a zone. Its finality certificates need > 2/3 of the members' stake. Other nodes follow by certificate. |
 | Relay messages | Exports into or out of a zone become messages committed in the block header's `msg_root`. |
 | Claiming | The receiving chain checks the source block's certificate against the source chain's validator set, plus a Merkle proof from the message to `msg_root`. Each message can be claimed once. |
 | Routes | Atbash ↔ zone and zone ↔ zone. The Kerckhoffs Chain only exchanges with the Atbash Chain, via atomic memory. |
+| Backing | A zone can release at most what was relayed into it (tracked per asset in the primary state). If a zone's members collude, users of that zone can lose their funds, but no tokens can be minted elsewhere. |
 
 ```bash
-pqchain wallet create-zone --key payer.key --name games --members <node1>,<node2>,<node3>
+pqchain wallet create-zone --key payer.key --name games --members <node1>,<node2>,<node3>,<node4>
 pqchain wallet export --key alice.key --amount 4000 --from atbash --to zone-0
 pqchain wallet relay-import --key alice.key --chain zone-0
 pqchain wallet send --key alice.key --to <bob> --amount 1500 --chain zone-0

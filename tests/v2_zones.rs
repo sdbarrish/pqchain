@@ -15,7 +15,8 @@ struct Net {
 const Z: ChainId = ChainId::Zone(0);
 
 fn net() -> Net {
-    let vals: Vec<Keypair> = (0..4).map(|_| Keypair::generate()).collect();
+    // Five primary validators; zones use 0-3 (the minimum of 4 members), 4 is an outsider.
+    let vals: Vec<Keypair> = (0..5).map(|_| Keypair::generate()).collect();
     let alice = Keypair::generate();
     let l = Ledger::genesis(
         vals.iter()
@@ -116,30 +117,32 @@ fn zone_registration_rules() {
         n.l.clone().apply_kerckhoffs(&tx)
     };
     assert!(bad(&n, vec![]).is_err(), "no members");
-    assert!(bad(&n, vec![outsider]).unwrap_err().contains("not an active primary validator"));
-    let v0 = n.vals[0].address();
-    assert!(bad(&n, vec![v0, v0]).unwrap_err().contains("duplicate"));
-    n.create_zone(&[0, 1, 2]).unwrap();
+    let v: Vec<Address> = n.vals.iter().map(|k| k.address()).collect();
+    assert!(bad(&n, vec![v[0], v[1], v[2], outsider]).unwrap_err().contains("not an active primary validator"));
+    assert!(bad(&n, vec![v[0], v[0], v[1], v[2]]).unwrap_err().contains("duplicate"));
+    let three: Vec<Address> = n.vals[..3].iter().map(|v| v.address()).collect();
+    assert!(bad(&n, three).unwrap_err().contains("needs 4"), "a zone must tolerate one faulty member");
+    n.create_zone(&[0, 1, 2, 3]).unwrap();
     assert!(n.l.knows(Z));
-    assert_eq!(n.l.zones[&0].members.len(), 3);
+    assert_eq!(n.l.zones[&0].members.len(), 4);
     // Only members are ever scheduled to propose zone blocks.
     let (h, p) = n.l.tip(Z);
     for round in 0..50 {
         let who = n.l.scheduled_proposer(Z, h + 1, &p, round, n.l.current_anchor()).unwrap();
-        assert_ne!(who, n.vals[3].address());
+        assert_ne!(who, n.vals[4].address());
     }
     // A non-member's zone block is rejected.
-    let b = propose_on(&n.l, &n.vals[3], Z, Body::Atbash(vec![]), 1, 0);
+    let b = propose_on(&n.l, &n.vals[4], Z, Body::Atbash(vec![]), 1, 0);
     assert!(n.l.clone().apply_block(&b).is_err());
 }
 
 #[test]
 fn relay_atbash_to_zone_and_back() {
     let mut n = net();
-    n.create_zone(&[0, 1, 2]).unwrap();
+    n.create_zone(&[0, 1, 2, 3]).unwrap();
 
-    // Atbash -> Zone 0: the message is proven by a primary-validator certificate (3 of 4).
-    let (_, proof) = n.export(ChainId::Atbash, Z, 5_000, &[0, 1, 3]);
+    // Atbash -> Zone 0: the message is proven by a primary-validator certificate (4 of 5).
+    let (_, proof) = n.export(ChainId::Atbash, Z, 5_000, &[0, 1, 2, 4]);
     assert!(n.l.atomic.is_empty(), "relay transfers do not use atomic memory");
     let claim = n.claim(Z, proof.clone());
     let claim = AtbashTx::from_bytes(&claim.to_bytes()).unwrap(); // proofs survive the wire
@@ -153,10 +156,12 @@ fn relay_atbash_to_zone_and_back() {
     let mut again = n.l.clone();
     assert!(again.apply_utxo(Z, &n.claim(Z, proof)).unwrap_err().contains("already claimed"));
 
-    // Zone 0 -> Atbash: proven by a zone-member certificate (2 of 3 members is not enough...).
+    assert_eq!(n.l.zone_backing[&(0, NATIVE)], 5_000, "the zone now holds 5,000 for the Atbash Chain");
+
+    // Zone 0 -> Atbash: proven by a zone-member certificate (2 of 4 members is not enough...).
     let (_, weak) = n.export(Z, ChainId::Atbash, 1_000, &[0, 1]);
     assert!(n.l.clone().apply_utxo(ChainId::Atbash, &n.claim(ChainId::Atbash, weak.clone())).is_err());
-    // ...but 3 of 3 members is.
+    // ...but 3 of 4 members is.
     let mut strong = weak;
     strong.cert = FinalityCert::new(Z, strong.header.height, strong.header.hash());
     for i in [0, 1, 2] {
@@ -165,13 +170,14 @@ fn relay_atbash_to_zone_and_back() {
     let back = n.claim(ChainId::Atbash, strong);
     n.block(ChainId::Atbash, Body::Atbash(vec![back])).unwrap();
     assert!(n.l.balance(ChainId::Atbash, &n.alice.address(), &NATIVE) > 90_000);
+    assert_eq!(n.l.zone_backing[&(0, NATIVE)], 4_000);
 }
 
 #[test]
 fn forged_relay_proofs_are_rejected() {
     let mut n = net();
-    n.create_zone(&[0, 1, 2]).unwrap();
-    let (_, proof) = n.export(ChainId::Atbash, Z, 5_000, &[0, 1, 2]);
+    n.create_zone(&[0, 1, 2, 3]).unwrap();
+    let (_, proof) = n.export(ChainId::Atbash, Z, 5_000, &[0, 1, 2, 3]);
     let try_claim = |p: RelayIn| n.l.clone().apply_utxo(Z, &n.claim(Z, p));
 
     let mut inflated = proof.clone();
@@ -179,7 +185,7 @@ fn forged_relay_proofs_are_rejected() {
     assert!(try_claim(inflated).unwrap_err().contains("not included"));
 
     let mut stolen = proof.clone();
-    stolen.msg.out.owner = n.vals[3].address();
+    stolen.msg.out.owner = n.vals[4].address();
     assert!(try_claim(stolen).is_err());
 
     let mut minority = proof.clone();
@@ -206,7 +212,7 @@ fn forged_relay_proofs_are_rejected() {
 #[test]
 fn kerckhoffs_and_zones_do_not_exchange_directly_and_roots_are_checked() {
     let mut n = net();
-    n.create_zone(&[0, 1, 2]).unwrap();
+    n.create_zone(&[0, 1, 2, 3]).unwrap();
     let ex = Some((Z, vec![TxOut::native(n.alice.address(), 10)]));
     let (base, k) = native_transfer(&n.l, ChainId::Kerckhoffs, Source::Local, &n.alice, vec![], ex, 0).unwrap();
     let tx = KerckhoffsTx { base, kind: KerckhoffsKind::Transfer }.sign(&vec![&n.alice; k]);
@@ -227,4 +233,45 @@ fn kerckhoffs_and_zones_do_not_exchange_directly_and_roots_are_checked() {
     let (base, k) = native_transfer(&n.l, ChainId::Atbash, Source::Local, &n.alice, vec![TxOut::native(n.vals[0].address(), 5)], None, 0).unwrap();
     let atbash_signed = AtbashTx { base, create_asset: None }.sign(&vec![&n.alice; k]);
     assert!(n.l.clone().apply_utxo(Z, &atbash_signed).is_err());
+}
+
+/// B4: a zone whose members all collude can certify a fabricated block, but
+/// can release at most what other chains relayed into it, never mint.
+#[test]
+fn a_colluding_zone_cannot_release_more_than_it_holds() {
+    let mut n = net();
+    n.create_zone(&[0, 1, 2, 3]).unwrap();
+    let (_, proof) = n.export(ChainId::Atbash, Z, 5_000, &[0, 1, 2, 4]);
+    n.block(Z, Body::Atbash(vec![n.claim(Z, proof)])).unwrap();
+    assert_eq!(n.l.zone_backing[&(0, NATIVE)], 5_000);
+
+    // Fabricated zone block (never published or applied), certified by every
+    // member, claiming the zone sent `amount` to alice on the Atbash Chain.
+    let real = n.block(Z, Body::Atbash(vec![])).unwrap();
+    let forge = |n: &Net, amount: u64, tag: u8| {
+        let msg = RelayMsg {
+            src: Z,
+            dest: ChainId::Atbash,
+            txid: [tag; 32],
+            index: 0,
+            out: TxOut::native(n.alice.address(), amount),
+        };
+        let mut header = real.header().clone();
+        header.msg_root = merkle_root(&[msg.hash()]);
+        let mut cert = FinalityCert::new(Z, header.height, header.hash());
+        for i in 0..4 {
+            cert.add_vote(&n.vals[i]);
+        }
+        RelayIn { msg, header, cert, leaf: 0, branch: vec![] }
+    };
+    let mint = n.claim(ChainId::Atbash, forge(&n, 1_000_000, 1));
+    let err = n.l.clone().apply_utxo(ChainId::Atbash, &mint).unwrap_err();
+    assert!(err.contains("can release at most 5000"), "{err}");
+    // Within the backing the theft succeeds: the loss is bounded by what the zone held.
+    let theft = n.claim(ChainId::Atbash, forge(&n, 5_000, 2));
+    let mut after = n.l.clone();
+    after.apply_utxo(ChainId::Atbash, &theft).unwrap();
+    assert!(!after.zone_backing.contains_key(&(0, NATIVE)));
+    let again = n.claim(ChainId::Atbash, forge(&n, 100, 3));
+    assert!(after.apply_utxo(ChainId::Atbash, &again).unwrap_err().contains("at most 0"));
 }

@@ -1493,6 +1493,8 @@ impl Engine {
                 v["name"] = z.name.clone().into();
                 v["members"] = z.members.iter().map(|m| m.to_text()).collect::<Vec<_>>().into();
                 v["member"] = z.members.contains(&self.me).into();
+                // What the zone holds for other chains (the most it can ever release).
+                v["backing_native"] = self.ledger.zone_backing.get(&(z.id, NATIVE)).copied().unwrap_or(0).into();
                 v
             })
             .collect();

@@ -178,9 +178,10 @@ say "Zones and relay messages"
 M0=$(wallet show --key "$WORK/validator-0/node.key")
 M1=$(wallet show --key "$WORK/validator-1/node.key")
 M2=$(wallet show --key "$WORK/validator-2/node.key")
-wallet create-zone --key "$WORK/faucet.key" --name games --members "$M0,$M1,$M2" | sed 's/^/  /'
+M4=$(wallet show --key "$WORK/validator-4/node.key")
+wallet create-zone --key "$WORK/faucet.key" --name games --members "$M0,$M1,$M2,$M4" | sed 's/^/  /'
 wait_all kerckhoffs 6 "${ALL[@]}"
-ok "zone-0 'games' registered; members: validator-0, validator-1, validator-2"
+ok "zone-0 'games' registered; members: validator-0, validator-1, validator-2, validator-4 (minimum 4)"
 BOB_A0=$(native 8104 atbash "$BOB")
 wallet export --key "$WORK/alice.key" --amount 4000 --from atbash --to zone-0 | sed 's/^/  /'
 wait_all atbash 10 "${ALL[@]}"
@@ -201,7 +202,10 @@ wait_all atbash 11 "${ALL[@]}"
 B_GAIN=$(( $(native 8104 atbash "$BOB") - BOB_A0 ))
 { [ "$B_GAIN" -lt 1000 ] && [ "$B_GAIN" -ge 950 ]; } || fail "bob should have received 1000 minus the size fee on atbash, got $B_GAIN"
 ok "bob paid on zone-0, moved 1000 back to atbash (proof checked against zone members' certificate)"
-if grep -h "proposing Zone 0" "$WORK"/validator-3.log "$WORK"/validator-4.log "$WORK"/full-0.log 2>/dev/null | grep -q .; then
+BACKING=$(rpc 8104 /zones | jget "d[0]['backing_native']")
+[ "$BACKING" = 3000 ] || fail "zone-0 should hold 4000 - 1000 = 3000 for the Atbash Chain, has $BACKING"
+ok "zone-0 backing: $BACKING native (relayed in minus relayed out); it can never release more"
+if grep -h "proposing Zone 0" "$WORK"/validator-3.log "$WORK"/full-0.log 2>/dev/null | grep -q .; then
   fail "a non-member proposed a zone block"
 fi
 ok "only zone members proposed zone-0 blocks: $(grep -h 'proposing Zone 0' "$WORK"/*.log | sed 's/^\[\([^]]*\)\].*/\1/' | sort | uniq -c | tr -s ' ' | paste -sd, -)"

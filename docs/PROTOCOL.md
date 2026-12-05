@@ -88,7 +88,7 @@ All amounts are native. Kinds:
 | Slash | two different, validly signed headers with the same chain, height, round and proposer. Free. Burns the validator's stake and refunds its delegators |
 | SlashVote | two valid finality-vote signatures (context `vote`, message `vote_msg(chain, height, block)`) by the same validator for different blocks at the same chain and height. Free. Same penalty as Slash |
 | Exit | signed (context `validator-exit`) by the key whose address is the validator's withdrawal address. Weight drops to 0 at once; stake and delegations are released `UNBONDING_BLOCKS = 10` Kerckhoffs blocks later and remain slashable until then |
-| CreateZone | fee 100; 1–64 distinct members, each an active primary validator; name 1–32 B; zone id = next integer; membership is fixed |
+| CreateZone | fee 100; 4–64 distinct members (a zone tolerates one faulty member), each an active primary validator; name 1–32 B; zone id = next integer; membership is fixed |
 | ClaimRewards | signed by the key whose address holds rewards; `nonce` must equal that address's claim count (replay protection); pays the full unclaimed balance as one output |
 
 ### 4.4 Feistel (`apply_feistel`, `src/feistel.rs`)
@@ -203,6 +203,14 @@ source block's `msg_root`. It is claimed on the destination with `Source::Relay`
 source header, its finality certificate (checked against the source chain's validator set at the
 header's anchor, which must not exceed the local Kerckhoffs tip) and a Merkle path. A message is claimed
 at most once (keyed by source chain and outpoint). The Kerckhoffs Chain never exchanges with zones.
+
+**Zone backing.** The ledger tracks, per zone and asset, what other chains have relayed into the zone
+minus what it has relayed out (`zone_backing`, part of the state root). Claiming a message whose source
+is a zone debits that zone's backing and fails if the backing is insufficient; claiming on a zone
+credits it. A zone whose members collude can certify a block nobody else has seen, but can then
+release at most the value it holds for others: it can steal funds sent to it, never mint tokens on the
+Atbash Chain or another zone. Assets created on a zone have no backing outside it, so they cannot leave
+it. `/zones` reports each zone's native backing.
 
 ## 8. Bridges (`src/playfair.rs`)
 

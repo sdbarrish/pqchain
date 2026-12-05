@@ -43,6 +43,8 @@ pub const UNBONDING_BLOCKS: u64 = 10;
 /// Fee (burned) for registering a zone.
 pub const ZONE_FEE: u64 = 100;
 pub const MAX_ZONE_MEMBERS: usize = 64;
+/// At least 4 members, so a zone tolerates one faulty member (n >= 3f + 1).
+pub const MIN_ZONE_MEMBERS: usize = 4;
 /// New native tokens issued per accepted block (any chain), shared by that
 /// chain's validators in proportion to stake (own + delegated).
 pub const BLOCK_REWARD: u64 = 1_000;
@@ -740,6 +742,12 @@ pub struct Ledger {
     pub zone_utxos: BTreeMap<u32, Map<OutPoint, TxOut>>,
     /// Relay messages already claimed: (source chain, outpoint).
     pub relay_consumed: Set<(ChainId, OutPoint)>,
+    /// Value each zone holds on behalf of other chains: (zone, asset) ->
+    /// amount relayed into the zone minus amount relayed out. A zone can
+    /// never release more than this, so a zone whose members collude (and
+    /// certify a fabricated block) can at most steal what was sent to it,
+    /// never mint tokens on the Atbash Chain or another zone.
+    pub zone_backing: BTreeMap<(u32, AssetId), u64>,
     /// Unclaimed staking rewards per address.
     pub rewards: Map<Address, u64>,
     /// Number of reward claims made per address (replay protection).
@@ -967,6 +975,23 @@ impl Ledger {
                     self.verify_relay(chain, ri)?;
                     if self.relay_consumed.insert((ri.msg.src, inp.prev)).is_some() {
                         return Err("relay message already claimed (double-spend)".into());
+                    }
+                    let (asset, amount) = (ri.msg.out.asset, ri.msg.out.amount);
+                    if let ChainId::Zone(src) = ri.msg.src {
+                        let held = self.zone_backing.get(&(src, asset)).copied().unwrap_or(0);
+                        if held < amount {
+                            return Err(format!(
+                                "zone {src} can release at most {held} of this asset (what was relayed into it), not {amount}"
+                            ));
+                        }
+                        if held == amount {
+                            self.zone_backing.remove(&(src, asset));
+                        } else {
+                            self.zone_backing.insert((src, asset), held - amount);
+                        }
+                    }
+                    if let ChainId::Zone(dest) = chain {
+                        *self.zone_backing.entry((dest, asset)).or_default() += amount;
                     }
                     Some(ri.msg.out.clone())
                 }
@@ -1410,8 +1435,8 @@ impl Ledger {
                 if name.is_empty() || name.len() > 32 {
                     return Err("zone name must be 1-32 bytes".into());
                 }
-                if members.is_empty() || members.len() > MAX_ZONE_MEMBERS {
-                    return Err(format!("a zone needs 1-{MAX_ZONE_MEMBERS} members"));
+                if members.len() < MIN_ZONE_MEMBERS || members.len() > MAX_ZONE_MEMBERS {
+                    return Err(format!("a zone needs {MIN_ZONE_MEMBERS}-{MAX_ZONE_MEMBERS} members"));
                 }
                 let distinct: BTreeSet<_> = members.iter().collect();
                 if distinct.len() != members.len() {
@@ -1733,6 +1758,10 @@ impl Ledger {
         e.u64(self.relay_consumed.len() as u64);
         for (c, p) in &self.relay_consumed {
             e.u64(c.code()).bytes(&p.txid).u64(p.index as u64);
+        }
+        e.u64(self.zone_backing.len() as u64);
+        for ((z, a), amt) in &self.zone_backing {
+            e.u64(*z as u64).bytes(a).u64(*amt);
         }
         for v in self.validators.values() {
             e.bytes(&v.node_id.0).u64(v.stake).u64(v.delegated).u8(v.slashed as u8).u64(v.exit_at.unwrap_or(0));

@@ -39,7 +39,8 @@ compromise of dependencies (mitigated only by `Cargo.lock` pinning); social engi
    or X25519 holds.
 2. **Honest supermajority.** For each chain, validators holding more than 2/3 of that chain's stake at
    the relevant anchor follow the protocol. For a zone this applies to its members' stake only, so a zone
-   is only as safe as its member set.
+   is only as safe as its member set; a compromised zone can lose at most the value relayed into it
+   (zone backing), never inflate other chains.
 3. **Synchrony for liveness only.** Safety does not depend on timing; liveness needs messages to arrive
    within the poll timeout (400 ms) and round time (2 s) most of the time.
 4. **Checkpoints.** Bridges trust the validator set approved at registration; Hamming light clients

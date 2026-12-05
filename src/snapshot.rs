@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-const MAGIC: &[u8; 8] = b"PQSNAP01";
+const MAGIC: &[u8; 8] = b"PQSNAP02";
 const MAX_SNAPSHOT_ITEMS: u64 = 1 << 32;
 
 /// Keys must appear in strictly increasing order, so every state has exactly
@@ -189,6 +189,12 @@ pub fn encode(l: &Ledger, records: u64) -> Vec<u8> {
         c.put(&mut w);
         p.put(&mut w);
     }
+    w.u64(l.zone_backing.len() as u64);
+    for ((z, a), amt) in &l.zone_backing {
+        w.u32(*z);
+        w.fixed(a);
+        w.u64(*amt);
+    }
     put_amounts(&mut w, &l.rewards);
     put_amounts(&mut w, &l.claim_nonces);
     put_amounts(&mut w, &l.feistel.balances);
@@ -271,6 +277,11 @@ pub fn decode(b: &[u8]) -> DecodeResult<(Ledger, u64)> {
     let mut prev = None;
     for _ in 0..count(&mut r)? {
         l.relay_consumed.insert(ordered(&mut prev, (ChainId::get(&mut r)?, OutPoint::get(&mut r)?))?);
+    }
+    let mut prev = None;
+    for _ in 0..count(&mut r)? {
+        let k = ordered(&mut prev, (r.u32()?, r.hash()?))?;
+        l.zone_backing.insert(k, r.u64()?);
     }
     l.rewards = get_amounts(&mut r)?;
     l.claim_nonces = get_amounts(&mut r)?;

@@ -107,6 +107,11 @@ Transaction: sender public key (ML-DSA or SLH-DSA), nonce, `max_fuel ≤ 50,000,
 - Execution: `wasmi` with fuel metering, eager translation (fuel never includes compilation work), floating point disabled, at most 16 MiB linear memory, 1 memory,
   1 table (≤ 10,000 elements), 1 instance. Host API and limits are in `src/feistel.rs`. Cross-contract
   calls are not supported.
+- Fuel schedule (calibrated by `examples/fuel_calibration.rs`, KNOWN_ISSUES F1): 1 per WebAssembly
+  instruction and 1 per 64 bytes of bulk memory operations (wasmi's defaults); 3,000 per 64 KiB page of
+  memory the module declares, charged at every instantiation; host calls 100, plus 1 per 16 bytes
+  copied by `storage_read`, `input` and `output`; `log` 100 + 8 per byte (at most 64 logs and 64 KiB
+  of log data per call); `storage_write` 5,000 + 20 per key and value byte.
 
 ### 4.5 Hamming (`apply_blob`, `src/hamming.rs`)
 A blob transaction has a transfer, an 8-byte namespace, a commitment and data (≤ 128 KiB; ≤ 2 MiB per

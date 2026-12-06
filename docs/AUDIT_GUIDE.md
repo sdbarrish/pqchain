@@ -91,6 +91,14 @@ generated contracts. Two bugs found and fixed (see `KNOWN_ISSUES.md`).
 - Are fuel prices adequate to prevent cheap resource exhaustion? (F1, F2)
 - Is the hybrid handshake transcript complete (every negotiated value bound before keys are used)?
 
+## Fuel calibration
+
+`cargo run --release --example fuel_calibration` prints, for each kind of contract operation, the
+time per unit of fuel relative to plain instructions (the `x base` column). A row well above 1× is
+an under-priced operation: a way to buy node CPU or memory cheaply. Current results (all ≤ 1.7×) and
+the schedule are in PROTOCOL §4.4; rerun it on validator reference hardware and after any wasmi
+upgrade.
+
 ## Performance note: state-size scaling
 
 `cargo run --release --example state_bench` applies payments to ledgers of different sizes.

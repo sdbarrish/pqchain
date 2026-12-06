@@ -21,6 +21,7 @@ sha3 = "0.12"
 tokio = { version = "1.54.1", features = ["full"] }
 ureq = "2"
 wasmi = "1"
+wasmi_core = "=1.1.0" # LimiterError for the custom ResourceLimiter (same version wasmi uses)
 wat = "1.263.0"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 

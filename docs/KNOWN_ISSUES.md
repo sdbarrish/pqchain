@@ -44,7 +44,7 @@ by a third party.
 
 | # | Issue | Severity |
 |---|---|---|
-| F1 | **Fuel prices are not calibrated.** Host-call and storage costs are rough estimates; some operations may be under-priced relative to their real CPU and memory cost. | Medium |
+| F1 | ~~Fuel prices are not calibrated~~ **Fixed.** `examples/fuel_calibration.rs` measures time per fuel for every class of operation against plain instructions. It found host calls that copy data charged a flat 100 fuel (output 18×, input 16×, storage reads 3× the baseline), logs at 281× (64 × 64 KiB stored in the receipt for 6,400 fuel) and module memory allocated free at each instantiation (16 MiB for 0 fuel, ~0.9 ms). Copies now cost 1 fuel per 16 bytes, logs 8 fuel per byte with a 64 KiB total per call, and declared memory 3,000 fuel per page; every measured operation is now at most 1.7× the baseline (table in PROTOCOL §4.4). Remaining: figures are from one x86-64 machine; rerun the example on the reference hardware validators are expected to use before mainnet. | ~~Medium~~ Low |
 | F2 | ~~Each call recompiles the module~~ **Fixed.** One shared engine and a bounded cache of compiled modules keyed by code hash; modules are translated eagerly so fuel never depends on the cache. A call to a 62 KB contract fell from 1.14 ms to 0.14 ms (`examples/feistel_bench.rs`). | ~~Medium~~ Fixed |
 | F3 | ~~State cloned per transaction~~ **Fixed** with D4; contract code is shared (`Arc`) so copying a contract record does not copy its code. | ~~Medium~~ Fixed |
 | F4 | **No cross-contract calls, upgrades or contract destruction.** Feature gaps rather than bugs. | Low |
@@ -72,6 +72,7 @@ by a third party.
 |---|---|---|
 | Rejected transactions left partial state changes in the mempool/proposer scratch state | `supply` fuzzer | All transaction application is atomic; regression test |
 | Snapshot decoder accepted non-canonical encodings | `snapshot` fuzzer | Strictly increasing keys required |
+| Log data and initial memory were nearly free (281× and unmetered vs. instruction cost) | `fuel_calibration` example | Per-byte log fuel with a per-call cap; per-page instantiation fuel; per-byte copy fuel (F1) |
 | Contracts could grow memory toward 4 GiB | review during audit preparation | 16 MiB memory cap and instance limits; regression test |
 | Validator weight could overflow on extreme values | Kani review | Saturating addition |
 | Blocks proposed before peers connected were never delivered, stalling the chain (intermittent) | two-network script, after raising alpha | New peers receive pending candidates and mempool; candidates re-announced every second |

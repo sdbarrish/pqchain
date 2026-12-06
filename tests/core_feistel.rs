@@ -173,3 +173,47 @@ fn fuel_does_not_depend_on_compilation_cache() {
         .collect();
     assert!(fuel.iter().all(|f| *f == fuel[0]), "fuel per identical call varies: {fuel:?}");
 }
+
+/// F1: memory a module declares is allocated at every call, so it is charged
+/// per page before the method runs.
+#[test]
+fn declared_memory_is_charged_per_page() {
+    let mut n = net();
+    let call = |c| Action::Call { contract: c, method: "m".into(), input: vec![], value: 0 };
+    let small = wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "m")))"#).unwrap();
+    let large = wat::parse_str(r#"(module (memory (export "memory") 256) (func (export "m")))"#).unwrap();
+    let s = n.send(true, 5_000_000, Action::Deploy { code: small }).unwrap().contract.unwrap();
+    let l = n.send(true, 5_000_000, Action::Deploy { code: large }).unwrap().contract.unwrap();
+    let fs = n.send(true, 5_000_000, call(s)).unwrap();
+    let fl = n.send(true, 5_000_000, call(l)).unwrap();
+    assert!(fs.ok && fl.ok);
+    assert_eq!(fl.fuel_used - fs.fuel_used, 255 * 3_000);
+    // Without fuel for its memory, the call fails before running and pays for all its fuel.
+    let r = n.send(true, 100_000, call(l)).unwrap();
+    assert!(!r.ok && r.fuel_used == 100_000, "{r:?}");
+}
+
+/// F1: log data is stored in receipts, so it is priced per byte and capped
+/// at 64 KiB per call.
+#[test]
+fn logs_are_priced_per_byte_and_capped() {
+    let mut n = net();
+    let code = wat::parse_str(
+        r#"(module (import "env" "log" (func $log (param i32 i32))) (memory (export "memory") 2)
+             (func (export "one") (call $log (i32.const 0) (i32.const 1000)))
+             (func (export "two") (call $log (i32.const 0) (i32.const 1000)) (call $log (i32.const 0) (i32.const 2000)))
+             (func (export "over") (call $log (i32.const 0) (i32.const 65536)) (call $log (i32.const 0) (i32.const 1))))"#,
+    )
+    .unwrap();
+    let c = n.send(true, 5_000_000, Action::Deploy { code }).unwrap().contract.unwrap();
+    let call = |m: &str| Action::Call { contract: c, method: m.into(), input: vec![], value: 0 };
+    let one = n.send(true, 5_000_000, call("one")).unwrap();
+    let two = n.send(true, 5_000_000, call("two")).unwrap();
+    assert!(one.ok && two.ok);
+    // The second call makes one more host call logging 2,000 bytes (plus a
+    // few instructions to set up its arguments).
+    let d = two.fuel_used - one.fuel_used;
+    assert!((100 + 8 * 2_000..100 + 8 * 2_000 + 10).contains(&d), "{d}");
+    let over = n.send(true, 5_000_000, call("over")).unwrap();
+    assert!(!over.ok && over.error.as_deref().unwrap_or("").contains("too many logs"), "{over:?}");
+}

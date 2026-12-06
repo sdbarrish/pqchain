@@ -29,10 +29,25 @@ pub const DEPLOY_FUEL_PER_BYTE: u64 = 50;
 const STORAGE_WRITE_FUEL: u64 = 5_000;
 const STORAGE_BYTE_FUEL: u64 = 20;
 const HOST_CALL_FUEL: u64 = 100;
+/// Bytes a host function copies between contract memory and the node per
+/// unit of fuel (storage reads, input, output). Calibrated in
+/// `examples/fuel_calibration.rs` (F1); wasmi charges bulk memory
+/// instructions at 64 bytes per fuel, this is deliberately dearer.
+const COPY_BYTES_PER_FUEL: u64 = 16;
+/// Fuel per byte of log data. Logs are kept in receipts, so they are priced
+/// like storage rather than like a copy.
+const LOG_BYTE_FUEL: u64 = 8;
+/// Fuel per 64 KiB page of memory a module declares. The memory is
+/// allocated and zeroed at every instantiation, before any instruction runs
+/// (memory grown later is metered by wasmi itself).
+const MEMORY_PAGE_FUEL: u64 = 3_000;
+const PAGE_BYTES: u64 = 64 * 1024;
 const MAX_KEY: usize = 128;
 const MAX_VALUE: usize = 16 * 1024;
 const MAX_IO: usize = 64 * 1024;
 const MAX_LOGS: usize = 64;
+/// Total log bytes per call (logs are stored in receipts).
+const MAX_LOG_BYTES: usize = 64 * 1024;
 /// Linear memory a contract may use (initial + grown). Without a cap a
 /// contract could make every node allocate up to 4 GiB.
 pub const MAX_MEMORY: usize = 16 * 1024 * 1024;
@@ -185,7 +200,40 @@ struct Host {
     logs: Vec<Vec<u8>>,
     storage: crate::ledger::Map<Vec<u8>, Vec<u8>>,
     transfers: Vec<(Address, u64)>,
-    limits: StoreLimits,
+    limits: Limits,
+}
+
+/// Store limits that also record the largest memory the instance asked for,
+/// so instantiation can be charged for the pages it allocates.
+struct Limits {
+    inner: StoreLimits,
+    peak_memory: usize,
+}
+
+impl wasmi::ResourceLimiter for Limits {
+    fn memory_growing(&mut self, current: usize, desired: usize, maximum: Option<usize>) -> Result<bool, wasmi_core::LimiterError> {
+        let ok = self.inner.memory_growing(current, desired, maximum)?;
+        if ok {
+            self.peak_memory = self.peak_memory.max(desired);
+        }
+        Ok(ok)
+    }
+    fn table_growing(&mut self, current: usize, desired: usize, maximum: Option<usize>) -> Result<bool, wasmi_core::LimiterError> {
+        self.inner.table_growing(current, desired, maximum)
+    }
+    fn instances(&self) -> usize {
+        self.inner.instances()
+    }
+    fn tables(&self) -> usize {
+        self.inner.tables()
+    }
+    fn memories(&self) -> usize {
+        self.inner.memories()
+    }
+}
+
+fn copy_fuel(bytes: usize) -> u64 {
+    (bytes as u64).div_ceil(COPY_BYTES_PER_FUEL)
 }
 
 type HostResult<T> = Result<T, wasmi::Error>;
@@ -226,6 +274,7 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, String> {
         let key = read_mem(&c, kp, kl, MAX_KEY)?;
         let Some(v) = c.data().storage.get(&key).cloned() else { return Ok(-1) };
         let n = v.len().min(usize::try_from(cap).unwrap_or(0));
+        charge(&mut c, copy_fuel(n))?;
         write_mem(&mut c, op, &v[..n])?;
         Ok(v.len() as i32)
     }))?;
@@ -251,21 +300,26 @@ fn linker(engine: &Engine) -> Result<Linker<Host>, String> {
     e(l.func_wrap("env", "input_len", |c: Caller<'_, Host>| -> i32 { c.data().input.len() as i32 }))?;
     e(l.func_wrap("env", "input", |mut c: Caller<'_, Host>, op: i32| -> HostResult<()> {
         charge(&mut c, HOST_CALL_FUEL)?;
+        let n = c.data().input.len();
+        charge(&mut c, copy_fuel(n))?;
         let i = c.data().input.clone();
         write_mem(&mut c, op, &i)
     }))?;
     e(l.func_wrap("env", "output", |mut c: Caller<'_, Host>, p: i32, n: i32| -> HostResult<()> {
         charge(&mut c, HOST_CALL_FUEL)?;
         let o = read_mem(&c, p, n, MAX_IO)?;
+        charge(&mut c, copy_fuel(o.len()))?;
         c.data_mut().output = o;
         Ok(())
     }))?;
     e(l.func_wrap("env", "log", |mut c: Caller<'_, Host>, p: i32, n: i32| -> HostResult<()> {
         charge(&mut c, HOST_CALL_FUEL)?;
         let m = read_mem(&c, p, n, MAX_IO)?;
-        if c.data().logs.len() >= MAX_LOGS {
+        let logged: usize = c.data().logs.iter().map(Vec::len).sum();
+        if c.data().logs.len() >= MAX_LOGS || logged + m.len() > MAX_LOG_BYTES {
             return Err(trap("too many logs"));
         }
+        charge(&mut c, LOG_BYTE_FUEL * m.len() as u64)?;
         c.data_mut().logs.push(m);
         Ok(())
     }))?;
@@ -344,14 +398,14 @@ fn run(
         logs: Vec::new(),
         storage: c.storage.clone(),
         transfers: Vec::new(),
-        limits: StoreLimitsBuilder::new()
+        limits: Limits { peak_memory: 0, inner: StoreLimitsBuilder::new()
             .memory_size(MAX_MEMORY)
             .memories(1)
             .tables(1)
             .table_elements(MAX_TABLE_ELEMENTS)
             .instances(1)
             .trap_on_grow_failure(true)
-            .build(),
+            .build() },
     };
     let mut store = Store::new(engine, host);
     store.limiter(|h| &mut h.limits);
@@ -361,6 +415,12 @@ fn run(
     let instance = linker
         .instantiate_and_start(&mut store, &module)
         .map_err(|e| (format!("instantiation failed: {e}"), used(&store)))?;
+    let pages = (store.data().limits.peak_memory as u64).div_ceil(PAGE_BYTES);
+    let left = store.get_fuel().unwrap_or(0);
+    if left < pages * MEMORY_PAGE_FUEL {
+        return Err(("instantiation failed: out of fuel for initial memory".into(), fuel));
+    }
+    store.set_fuel(left - pages * MEMORY_PAGE_FUEL).map_err(|e| (e.to_string(), used(&store)))?;
     let f = instance
         .get_typed_func::<(), ()>(&store, method)
         .map_err(|_| (format!("contract has no method '{method}'"), used(&store)))?;

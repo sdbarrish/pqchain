@@ -35,7 +35,7 @@ Each chain is named after a piece of cryptographic history:
 | Accounts | Address of an ML-DSA-65 or SLH-DSA key; each transaction is signed and nonce-protected. |
 | Contracts | WebAssembly run by `wasmi` (deterministic interpreter) with fuel metering; floating point disabled. One exported function per method, optional `init` at deployment. |
 | Host API | `storage_read/write`, `caller`, `self_address`, `value`, `balance`, `input`, `output`, `log`, `transfer`. |
-| Fees | 1 + fuel used / 10,000, plus 1 per KB of transaction, burned. A failed call is rolled back but pays for its fuel and uses its nonce. |
+| Fees | 1 + fuel used / 10,000, plus 1 per KB of transaction, burned. Fuel prices are calibrated against measured cost (`examples/fuel_calibration.rs`). A failed call is rolled back but pays for its fuel and uses its nonce. |
 | Funding | Export from the Atbash Chain to `feistel`, then `feistel-import`. `feistel-export` sends funds back. |
 | Examples | `contracts/counter.wat` and `contracts/tipjar.wat` (owner-only withdrawal). |
 

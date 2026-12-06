@@ -1462,6 +1462,7 @@ dependencies = [
  "tokio",
  "ureq",
  "wasmi",
+ "wasmi_core",
  "wat",
  "x25519-dalek",
 ]
